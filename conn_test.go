@@ -125,6 +125,18 @@ func TestTakePendingReleasesPackets(t *testing.T) {
 	}
 }
 
+// An unsegmented message arrives in the slice Pion handed over, not in a copy of it.
+func TestHandleMessageDeliversWithoutCopy(t *testing.T) {
+	ch := &dataChannel{message: &message{}, packets: make(chan []byte, 1), close: make(chan struct{})}
+	b := []byte("\x00packet")
+	if err := ch.handleMessage(b); err != nil {
+		t.Fatalf("handleMessage() error = %v", err)
+	}
+	if pk := <-ch.packets; string(pk) != "packet" || &pk[0] != &b[1] {
+		t.Fatalf("delivered %q in a copy, want %q in the received slice", pk, "packet")
+	}
+}
+
 // Both data channels share one receive queue, so packets left on either must survive the closure.
 func TestReceiveReturnsPendingPacketsFromBothChannels(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
