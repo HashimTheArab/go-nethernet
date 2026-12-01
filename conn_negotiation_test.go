@@ -713,3 +713,58 @@ func TestCloseSkipsLingerWhenIdle(t *testing.T) {
 		t.Fatalf("Close() took %v on an idle connection", elapsed)
 	}
 }
+
+// TestCorkHoldsMessagesUntilUncorkOrClose covers a corked Conn: its messages arrive only after Uncork or
+// Close, each as its own message and in order.
+func TestCorkHoldsMessagesUntilUncorkOrClose(t *testing.T) {
+	for _, release := range []string{"uncork", "close"} {
+		t.Run(release, func(t *testing.T) {
+			conn, serverConn := dialPair(t)
+			server := serverConn.(*Conn)
+			received := make(chan string, 3)
+			go func() {
+				for {
+					pk, err := conn.(*Conn).ReadPacket()
+					if err != nil {
+						return
+					}
+					received <- string(pk)
+				}
+			}()
+
+			// Any other wake-up of the SCTP writer sends held messages too, so start from a quiet
+			// connection: everything acknowledged and no delayed SACK owed (200 ms).
+			awaitNothingBuffered(t, server)
+			awaitNothingBuffered(t, conn.(*Conn))
+			time.Sleep(300 * time.Millisecond)
+
+			want := []string{"a", "bb", "ccc"}
+			server.Cork()
+			for _, m := range want {
+				if _, err := server.Write([]byte(m)); err != nil {
+					t.Fatalf("Write(%q) error = %v", m, err)
+				}
+			}
+			select {
+			case m := <-received:
+				t.Fatalf("corked message %q arrived", m)
+			case <-time.After(100 * time.Millisecond):
+			}
+			if release == "uncork" {
+				server.Uncork()
+			} else {
+				go func() { _ = server.Close() }()
+			}
+			for _, m := range want {
+				select {
+				case got := <-received:
+					if got != m {
+						t.Fatalf("received %q, want %q", got, m)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("message %q did not arrive", m)
+				}
+			}
+		})
+	}
+}
