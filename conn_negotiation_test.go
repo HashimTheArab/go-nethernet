@@ -905,8 +905,8 @@ func BenchmarkSendReceive(b *testing.B) {
 	}
 }
 
-// TestCork covers a corked Conn: small messages wait for Uncork or Close, a full packet does not, and
-// each arrives as its own message in order.
+// TestCork covers a corked Conn: small messages wait for Uncork, Close, or traffic from the peer, a full
+// packet waits for nothing, and each arrives as its own message in order.
 func TestCork(t *testing.T) {
 	full := string(bytes.Repeat([]byte("d"), 2048))
 	for _, tc := range []struct {
@@ -916,6 +916,7 @@ func TestCork(t *testing.T) {
 	}{
 		{name: "uncork", want: []string{"a", "bb", "ccc"}, release: "uncork"},
 		{name: "close", want: []string{"a", "bb", "ccc"}, release: "close"},
+		{name: "peer write", want: []string{"a", "bb", "ccc"}, release: "peer write"},
 		{name: "full packet", want: []string{"a", full}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -944,17 +945,22 @@ func TestCork(t *testing.T) {
 					t.Fatalf("Write(%d bytes) error = %v", len(m), err)
 				}
 			}
-			switch tc.release {
-			case "uncork", "close":
+			if tc.release != "" {
 				select {
 				case m := <-received:
 					t.Fatalf("corked message %q arrived", m)
 				case <-time.After(100 * time.Millisecond):
 				}
-				if tc.release == "uncork" {
-					server.Uncork()
-				} else {
-					go func() { _ = server.Close() }()
+			}
+			switch tc.release {
+			case "uncork":
+				server.Uncork()
+			case "close":
+				go func() { _ = server.Close() }()
+			case "peer write":
+				// The server acknowledges the peer's message, which also sends what it holds.
+				if _, err := conn.Write([]byte("x")); err != nil {
+					t.Fatalf("peer Write error = %v", err)
 				}
 			}
 			for _, m := range tc.want {
