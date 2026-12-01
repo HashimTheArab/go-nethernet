@@ -4,10 +4,10 @@ github.com/go-jose/go-jose/v4 v4.1.4 h1:moDMcTHmvE6Groj34emNPLs/qtYXRVcd6S7NHbHz
 github.com/go-jose/go-jose/v4 v4.1.4/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/lunar-bedrock/sctp v1.12.2-0.20261201154225-7656ba6a8f4d h1:pDweoE1u84q6HFr8KEeG+YDB2Lp+dKwaEpDNItZ7x88=
-github.com/lunar-bedrock/sctp v1.12.2-0.20261201154225-7656ba6a8f4d/go.mod h1:+lrF9pgQonc0JWC3FU9pzFJAl33eJY24uf0chnDY/38=
-github.com/lunar-bedrock/webrtc/v4 v4.2.27-0.20261201154432-cb86a8a2bace h1:ovTsngxeS8Nky76yFXpj1zAgELziRr59hHL5KTQyrbg=
-github.com/lunar-bedrock/webrtc/v4 v4.2.27-0.20261201154432-cb86a8a2bace/go.mod h1:Ywc9pQ8QdH5xh5po/T2vFQUZtI2BONRi/6BOaXCUuHE=
+github.com/lunar-bedrock/sctp v1.12.2-0.20261201171759-d799289e534b h1:JM2dAJt8bNy8jijVmFrPygwlNXyu9ncBOUCeGkbuWq8=
+github.com/lunar-bedrock/sctp v1.12.2-0.20261201171759-d799289e534b/go.mod h1:+lrF9pgQonc0JWC3FU9pzFJAl33eJY24uf0chnDY/38=
+github.com/lunar-bedrock/webrtc/v4 v4.2.27-0.20261201173240-55f9a6391ee3 h1:2+PYBCGQyRUMI6meQZQg45o1gaOMTKAD961fqzgZlrM=
+github.com/lunar-bedrock/webrtc/v4 v4.2.27-0.20261201173240-55f9a6391ee3/go.mod h1:wal/2yVfIlt8VmMOwCunlooVX1wYeciuPXdpyfaXIVw=
 github.com/pion/datachannel v1.6.3 h1:HZAYLpunVI0xi057ZiANl558d0uSpomcWw4UEPz3qXs=
 github.com/pion/datachannel v1.6.3/go.mod h1:oRmkXVVXxkUbqa8MatgdNHW29kvtQY3HUdjJQsfv2GE=
 github.com/pion/dtls/v3 v3.1.15 h1:okWk5LNwU21DfhvG8z4wm45knHVSPEdkihwp6BxfQcc=
