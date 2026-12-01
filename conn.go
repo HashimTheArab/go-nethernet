@@ -431,8 +431,8 @@ func (conn *Conn) Close() (err error) {
 	return errors.Join(err, conn.close(net.ErrClosed))
 }
 
-// Cork holds the messages sent until Uncork or Close, so a burst of them can share packets.
-// Each message stays a separate message and arrives in order.
+// Cork lets a burst of messages share packets. It is best-effort, not a delivery barrier:
+// held messages also go out once they fill a packet or anything else wakes the sender.
 func (conn *Conn) Cork() { conn.sctp.Cork() }
 
 // Uncork sends the messages held since Cork.

@@ -905,14 +905,23 @@ func BenchmarkSendReceive(b *testing.B) {
 	}
 }
 
-// TestCorkHoldsMessagesUntilUncorkOrClose covers a corked Conn: its messages arrive only after Uncork or
-// Close, each as its own message and in order.
-func TestCorkHoldsMessagesUntilUncorkOrClose(t *testing.T) {
-	for _, release := range []string{"uncork", "close"} {
-		t.Run(release, func(t *testing.T) {
+// TestCork covers a corked Conn: small messages wait for Uncork or Close, a full packet does not, and
+// each arrives as its own message in order.
+func TestCork(t *testing.T) {
+	full := string(bytes.Repeat([]byte("d"), 2048))
+	for _, tc := range []struct {
+		name    string
+		want    []string
+		release string // empty when the messages must arrive without a release
+	}{
+		{name: "uncork", want: []string{"a", "bb", "ccc"}, release: "uncork"},
+		{name: "close", want: []string{"a", "bb", "ccc"}, release: "close"},
+		{name: "full packet", want: []string{"a", full}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			conn, serverConn := dialPair(t)
 			server := serverConn.(*Conn)
-			received := make(chan string, 3)
+			received := make(chan string, len(tc.want))
 			go func() {
 				for {
 					pk, err := conn.(*Conn).ReadPacket()
@@ -929,31 +938,33 @@ func TestCorkHoldsMessagesUntilUncorkOrClose(t *testing.T) {
 			awaitNothingBuffered(t, conn.(*Conn))
 			time.Sleep(300 * time.Millisecond)
 
-			want := []string{"a", "bb", "ccc"}
 			server.Cork()
-			for _, m := range want {
+			for _, m := range tc.want {
 				if _, err := server.Write([]byte(m)); err != nil {
-					t.Fatalf("Write(%q) error = %v", m, err)
+					t.Fatalf("Write(%d bytes) error = %v", len(m), err)
 				}
 			}
-			select {
-			case m := <-received:
-				t.Fatalf("corked message %q arrived", m)
-			case <-time.After(100 * time.Millisecond):
+			switch tc.release {
+			case "uncork", "close":
+				select {
+				case m := <-received:
+					t.Fatalf("corked message %q arrived", m)
+				case <-time.After(100 * time.Millisecond):
+				}
+				if tc.release == "uncork" {
+					server.Uncork()
+				} else {
+					go func() { _ = server.Close() }()
+				}
 			}
-			if release == "uncork" {
-				server.Uncork()
-			} else {
-				go func() { _ = server.Close() }()
-			}
-			for _, m := range want {
+			for _, m := range tc.want {
 				select {
 				case got := <-received:
 					if got != m {
-						t.Fatalf("received %q, want %q", got, m)
+						t.Fatalf("received %d bytes, want %d", len(got), len(m))
 					}
 				case <-time.After(5 * time.Second):
-					t.Fatalf("message %q did not arrive", m)
+					t.Fatalf("message of %d bytes did not arrive", len(m))
 				}
 			}
 		})
