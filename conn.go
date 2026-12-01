@@ -239,18 +239,22 @@ func (conn *Conn) Send(data []byte, reliability MessageReliability) (n int, err 
 			return 0, fmt.Errorf("data too large: %d bytes requires %d segments (max %d)", len(data), totalSegments, math.MaxUint8)
 		}
 
+		buf := d.sendBuf
 		remaining := totalSegments - 1
 		for i := 0; i < len(data); i += segmentSize {
 			frag := data[i:min(len(data), i+segmentSize)]
-			frame := append(append(d.sendBuf[:0], uint8(remaining)), frag...)
-			if cap(frame) <= maxCachedFrame {
-				d.sendBuf = frame // A larger frame is not kept, so one large message does not pin a full segment.
+			if cap(buf) <= len(frag) {
+				buf = make([]byte, 0, len(frag)+1) // Sized exactly, so a frame that fits the cache never grows past it.
 			}
+			frame := append(append(buf[:0], uint8(remaining)), frag...)
 			if err := d.Send(frame); err != nil {
 				return n, fmt.Errorf("write segment #%d: %w", totalSegments-1-remaining, closedWriteError(err))
 			}
 			n += len(frag)
 			remaining--
+		}
+		if cap(buf) <= maxCachedFrame {
+			d.sendBuf = buf // A larger frame is reused across segments but not kept, so it does not pin a full segment.
 		}
 		now := time.Now()
 		conn.lastSend.Store(&now)

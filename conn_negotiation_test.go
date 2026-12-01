@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -756,6 +758,71 @@ func TestSendDropsOversizedFrameBuffer(t *testing.T) {
 			t.Fatalf("after %d-byte Write, cached frame buffer cap = %d, want <= %d", size, c, maxCachedFrame)
 		}
 	}
+}
+
+// A frame that fits the cache must not outgrow it, or every later frame of that size allocates again.
+func TestSendCachesFramesUpToLimit(t *testing.T) {
+	dialed, accepted := dialPair(t)
+	sender, receiver := dialed.(*Conn), accepted.(*Conn)
+	for _, size := range []int{13 << 10, 15 << 10} {
+		if _, err := sender.Write(make([]byte, size)); err != nil {
+			t.Fatalf("Write(%d bytes) error = %v", size, err)
+		}
+		if _, err := receiver.ReadPacket(); err != nil {
+			t.Fatalf("ReadPacket() error = %v", err)
+		}
+		if c := cap(sender.channel(MessageReliabilityReliable).sendBuf); c <= size {
+			t.Fatalf("after %d-byte Write, cached frame buffer cap = %d, want > %d", size, c, size)
+		}
+	}
+}
+
+// Segments larger than the cache share one frame buffer within a Send.
+func TestSendReusesFrameAcrossSegments(t *testing.T) {
+	dialed, accepted := dialPair(t)
+	sender, receiver := dialed.(*Conn), accepted.(*Conn)
+	segment := int(sender.maxSegmentPayload.Load())
+	data := make([]byte, 4*segment)
+
+	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
+	runtime.MemProfileRate = 1
+	before := sendAllocBytes()
+	if _, err := sender.Write(data); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	allocated := sendAllocBytes() - before
+	if _, err := receiver.ReadPacket(); err != nil {
+		t.Fatalf("ReadPacket() error = %v", err)
+	}
+	if allocated > int64(2*segment) {
+		t.Fatalf("Send allocated %d bytes for 4 segments of %d, want one frame", allocated, segment)
+	}
+}
+
+// sendAllocBytes returns the bytes allocated so far directly by Conn.Send, from the heap profile.
+func sendAllocBytes() (n int64) {
+	runtime.GC() // The profile covers allocations up to the last completed GC.
+	records := make([]runtime.MemProfileRecord, 1<<16)
+	count, ok := runtime.MemProfile(records, true)
+	if !ok {
+		panic("memory profile buffer too small")
+	}
+	for _, r := range records[:count] {
+		frames := runtime.CallersFrames(r.Stack())
+		for {
+			f, more := frames.Next()
+			if !strings.HasPrefix(f.Function, "runtime.") {
+				if strings.HasSuffix(f.Function, ".(*Conn).Send") {
+					n += r.AllocBytes
+				}
+				break
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return n
 }
 
 // TestConcurrentSendAndClose covers senders sharing a data channel: segments must not interleave,
