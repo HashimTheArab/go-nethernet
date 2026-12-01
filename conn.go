@@ -82,11 +82,9 @@ type Conn struct {
 	// maxSegmentPayload is the negotiated SCTP message size minus the one-byte
 	// NetherNet fragment header.
 	maxSegmentPayload atomic.Uint32
-	// created is when newConn built the Conn; its monotonic reading times lastSend.
-	created time.Time
-	// lastSend is how long after created the last successful Send finished, or 0 if there was none.
-	// Being monotonic, a change to the system clock cannot stretch the linger.
-	lastSend atomic.Int64
+	// lastSend is when the last successful Send finished, or nil if there was none. It keeps the
+	// monotonic reading, so a change to the system clock cannot stretch the linger.
+	lastSend atomic.Pointer[time.Time]
 
 	// iceConnected records whether the ICE transport ever reached a connected state, so a later
 	// failure is told apart from one that never connected.
@@ -251,7 +249,8 @@ func (conn *Conn) Send(data []byte, reliability MessageReliability) (n int, err 
 			n += len(frag)
 			remaining--
 		}
-		conn.lastSend.Store(int64(time.Since(conn.created)))
+		now := time.Now()
+		conn.lastSend.Store(&now)
 		return n, nil
 	}
 }
@@ -571,10 +570,10 @@ func (conn *Conn) drain(timeout time.Duration) {
 	linger := closeLinger
 	if conn.bufferedAmount() == 0 {
 		last := conn.lastSend.Load()
-		if last == 0 {
+		if last == nil {
 			return
 		}
-		linger -= time.Since(conn.created) - time.Duration(last)
+		linger -= time.Since(*last)
 	} else if !conn.awaitAcknowledgement(timeout) {
 		return
 	}
@@ -1238,7 +1237,6 @@ func newConn(api *webrtc.API, gathererOpts webrtc.ICEGatherOptions, id uint64, n
 		id:             id,
 		networkID:      networkID,
 		localNetworkID: localNetworkID,
-		created:        time.Now(),
 	}
 	c.ctx, c.cancel = context.WithCancelCause(context.Background())
 	c.maxSegmentPayload.Store(maxMessageSize)

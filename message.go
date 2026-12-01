@@ -129,8 +129,7 @@ type dataChannel struct {
 	// When writing multiple segments to the dataChannel, it should be locked using
 	// its embedded [sync.Mutex] for guaranteeing ordered segment counts.
 	write sync.Mutex
-	// sendBuf frames each segment Send writes. It is guarded by write, and Pion copies it before
-	// returning, so it is reused.
+	// sendBuf frames each segment Send writes, guarded by write; Pion copies it before Send returns.
 	sendBuf []byte
 
 	// packets is the Conn's receive queue, shared by both data channels.

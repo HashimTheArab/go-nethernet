@@ -668,15 +668,15 @@ func TestSendRecordsLastSend(t *testing.T) {
 	_, serverConn := dialPair(t)
 	c := serverConn.(*Conn)
 
-	if c.lastSend.Load() != 0 {
+	if c.lastSend.Load() != nil {
 		t.Fatal("lastSend is set before any Send")
 	}
-	before := time.Since(c.created)
+	before := time.Now()
 	if _, err := c.Write([]byte("disconnect")); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
-	if last := time.Duration(c.lastSend.Load()); last < before {
-		t.Fatalf("lastSend = %v, want at least %v", last, before)
+	if last := c.lastSend.Load(); last == nil || last.Before(before) {
+		t.Fatalf("lastSend = %v, want a time after %v", last, before)
 	}
 }
 
@@ -688,7 +688,7 @@ func TestCloseLingersWhenAlreadyAcknowledged(t *testing.T) {
 	awaitNothingBuffered(t, c)
 
 	sent := time.Now()
-	c.lastSend.Store(int64(sent.Sub(c.created)))
+	c.lastSend.Store(&sent)
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -704,7 +704,8 @@ func TestCloseSkipsLingerWhenIdle(t *testing.T) {
 	c := serverConn.(*Conn)
 	awaitNothingBuffered(t, c)
 
-	c.lastSend.Store(int64(time.Since(c.created) - 2*closeLinger))
+	sent := time.Now().Add(-2 * closeLinger)
+	c.lastSend.Store(&sent)
 	start := time.Now()
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
