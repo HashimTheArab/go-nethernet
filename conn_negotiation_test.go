@@ -741,6 +741,23 @@ func TestSendKeepsMessageBoundaries(t *testing.T) {
 	}
 }
 
+// A large message must not leave its segment-sized frame cached on the data channel.
+func TestSendDropsOversizedFrameBuffer(t *testing.T) {
+	dialed, accepted := dialPair(t)
+	sender, receiver := dialed.(*Conn), accepted.(*Conn)
+	for _, size := range []int{maxCachedFrame * 4, 1} {
+		if _, err := sender.Write(make([]byte, size)); err != nil {
+			t.Fatalf("Write(%d bytes) error = %v", size, err)
+		}
+		if _, err := receiver.ReadPacket(); err != nil {
+			t.Fatalf("ReadPacket() error = %v", err)
+		}
+		if c := cap(sender.channel(MessageReliabilityReliable).sendBuf); c > maxCachedFrame {
+			t.Fatalf("after %d-byte Write, cached frame buffer cap = %d, want <= %d", size, c, maxCachedFrame)
+		}
+	}
+}
+
 // TestConcurrentSendAndClose covers senders sharing a data channel: segments must not interleave,
 // and a Close racing with them must not race their writes.
 func TestConcurrentSendAndClose(t *testing.T) {
@@ -758,6 +775,7 @@ func TestConcurrentSendAndClose(t *testing.T) {
 				msg := fmt.Appendf(nil, "sender %d message %d %s", s, m, bytes.Repeat([]byte{byte('a' + s)}, m))
 				if _, err := sender.Write(msg); err != nil {
 					t.Errorf("Write() error = %v", err)
+					_ = receiver.Close() // Ends the reader, which would otherwise wait for the missing packets.
 					return
 				}
 			}
@@ -767,7 +785,8 @@ func TestConcurrentSendAndClose(t *testing.T) {
 	for range senders * messages {
 		pk, err := receiver.ReadPacket()
 		if err != nil {
-			t.Fatalf("ReadPacket() error = %v", err)
+			t.Errorf("ReadPacket() error = %v", err)
+			break
 		}
 		var s, m int
 		if _, err := fmt.Sscanf(string(pk), "sender %d message %d", &s, &m); err != nil {

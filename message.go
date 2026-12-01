@@ -110,6 +110,9 @@ func wrapDataChannel(channel *webrtc.DataChannel, reliability MessageReliability
 	return ch
 }
 
+// maxCachedFrame is the largest frame buffer a dataChannel keeps between sends.
+const maxCachedFrame = 16 << 10
+
 // dataChannel represents the data channel responsible for sending and receiving messages in MessageReliability
 // within a Conn. It contains the fields necessary for handling multiple segments received in the embedded [webrtc.DataChannel].
 type dataChannel struct {
