@@ -1,6 +1,7 @@
 package nethernet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -609,7 +610,7 @@ func TestAbortEndsCloseWaitingForAcknowledgement(t *testing.T) {
 }
 
 // dialPair returns a dialed Conn and the Conn its Listener accepted, both closed on cleanup.
-func dialPair(t *testing.T) (dialed, accepted net.Conn) {
+func dialPair(t testing.TB) (dialed, accepted net.Conn) {
 	t.Helper()
 	client, server := newMemorySignalingPair("1", "2")
 	t.Cleanup(client.close)
@@ -667,15 +668,15 @@ func TestSendRecordsLastSend(t *testing.T) {
 	_, serverConn := dialPair(t)
 	c := serverConn.(*Conn)
 
-	if c.lastSend.Load() != nil {
+	if c.lastSend.Load() != 0 {
 		t.Fatal("lastSend is set before any Send")
 	}
-	before := time.Now()
+	before := time.Since(c.created)
 	if _, err := c.Write([]byte("disconnect")); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
-	if last := c.lastSend.Load(); last == nil || last.Before(before) {
-		t.Fatalf("lastSend = %v, want a time after %v", last, before)
+	if last := time.Duration(c.lastSend.Load()); last < before {
+		t.Fatalf("lastSend = %v, want at least %v", last, before)
 	}
 }
 
@@ -687,7 +688,7 @@ func TestCloseLingersWhenAlreadyAcknowledged(t *testing.T) {
 	awaitNothingBuffered(t, c)
 
 	sent := time.Now()
-	c.lastSend.Store(&sent)
+	c.lastSend.Store(int64(sent.Sub(c.created)))
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -703,13 +704,116 @@ func TestCloseSkipsLingerWhenIdle(t *testing.T) {
 	c := serverConn.(*Conn)
 	awaitNothingBuffered(t, c)
 
-	sent := time.Now().Add(-2 * closeLinger)
-	c.lastSend.Store(&sent)
+	c.lastSend.Store(int64(time.Since(c.created) - 2*closeLinger))
 	start := time.Now()
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
 	if elapsed := time.Since(start); elapsed >= closeLinger {
 		t.Fatalf("Close() took %v on an idle connection", elapsed)
+	}
+}
+
+// TestSendKeepsMessageBoundaries covers segment framing: each message, segmented or not, arrives
+// whole and alone, including after a larger one was framed.
+func TestSendKeepsMessageBoundaries(t *testing.T) {
+	dialed, accepted := dialPair(t)
+	sender, receiver := dialed.(*Conn), accepted.(*Conn)
+	const segmentSize = 16
+	sender.maxSegmentPayload.Store(segmentSize)
+
+	for _, size := range []int{1, segmentSize - 1, segmentSize, segmentSize + 1, 5*segmentSize + 3, 2, 1000, segmentSize} {
+		want := make([]byte, size)
+		for i := range want {
+			want[i] = byte(size + i)
+		}
+		if n, err := sender.Write(want); err != nil || n != size {
+			t.Fatalf("Write(%d bytes) = %d, %v", size, n, err)
+		}
+		got, err := receiver.ReadPacket()
+		if err != nil {
+			t.Fatalf("ReadPacket() error = %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("ReadPacket() = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestConcurrentSendAndClose covers senders sharing a data channel: segments must not interleave,
+// and a Close racing with them must not race their writes.
+func TestConcurrentSendAndClose(t *testing.T) {
+	dialed, accepted := dialPair(t)
+	sender, receiver := dialed.(*Conn), accepted.(*Conn)
+	sender.maxSegmentPayload.Store(8)
+
+	const senders, messages = 4, 50
+	var wg sync.WaitGroup
+	for s := range senders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for m := range messages {
+				msg := fmt.Appendf(nil, "sender %d message %d %s", s, m, bytes.Repeat([]byte{byte('a' + s)}, m))
+				if _, err := sender.Write(msg); err != nil {
+					t.Errorf("Write() error = %v", err)
+					return
+				}
+			}
+		}()
+	}
+	seen := make(map[string]bool)
+	for range senders * messages {
+		pk, err := receiver.ReadPacket()
+		if err != nil {
+			t.Fatalf("ReadPacket() error = %v", err)
+		}
+		var s, m int
+		if _, err := fmt.Sscanf(string(pk), "sender %d message %d", &s, &m); err != nil {
+			t.Fatalf("ReadPacket() = %q: %v", pk, err)
+		}
+		if want := fmt.Sprintf("sender %d message %d %s", s, m, bytes.Repeat([]byte{byte('a' + s)}, m)); string(pk) != want || seen[want] {
+			t.Fatalf("ReadPacket() = %q, want %q once", pk, want)
+		}
+		seen[string(pk)] = true
+	}
+	wg.Wait()
+
+	for range senders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if _, err := sender.Write([]byte("after close starts, long enough to segment")); err != nil {
+					if !errors.Is(err, net.ErrClosed) {
+						t.Errorf("Write() during Close error = %v, want net.ErrClosed", err)
+					}
+					return
+				}
+			}
+		}()
+	}
+	_ = sender.Abort()
+	wg.Wait()
+}
+
+// BenchmarkSendReceive measures one message sent and received over loopback.
+func BenchmarkSendReceive(b *testing.B) {
+	for _, size := range []int{256, 4 << 10, 64 << 10, maxMessageSize + 1000} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			dialed, accepted := dialPair(b)
+			sender, receiver := dialed.(*Conn), accepted.(*Conn)
+			msg := make([]byte, size)
+			b.SetBytes(int64(size))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := sender.Write(msg); err != nil {
+					b.Fatal(err)
+				}
+				if pk, err := receiver.ReadPacket(); err != nil || len(pk) != size {
+					b.Fatalf("ReadPacket() = %d bytes, %v", len(pk), err)
+				}
+			}
+		})
 	}
 }

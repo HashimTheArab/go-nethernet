@@ -129,6 +129,9 @@ type dataChannel struct {
 	// When writing multiple segments to the dataChannel, it should be locked using
 	// its embedded [sync.Mutex] for guaranteeing ordered segment counts.
 	write sync.Mutex
+	// sendBuf frames each segment Send writes. It is guarded by write, and Pion copies it before
+	// returning, so it is reused.
+	sendBuf []byte
 
 	// packets is the Conn's receive queue, shared by both data channels.
 	packets chan []byte
@@ -188,7 +191,11 @@ func (c *dataChannel) handleMessage(b []byte) error {
 	}
 
 	c.segments = msg.segments
-	c.data = append(c.data, msg.data...)
+	if c.data == nil {
+		c.data = msg.data // Pion hands over each message in a new slice, so it needs no copy.
+	} else {
+		c.data = append(c.data, msg.data...)
+	}
 
 	if c.segments > 0 {
 		return nil
