@@ -34,28 +34,20 @@ func (*ReliablePacket) ID() uint16 { return IDReliablePacket }
 
 // Read ...
 func (pk *ReliablePacket) Read(r io.Reader) error {
-	if err := binary.Read(r, binary.LittleEndian, &pk.RecipientID); err != nil {
-		return fmt.Errorf("read recipient ID: %w", err)
+	var prefix struct {
+		RecipientID, Nonce, Sequence uint64
+		MessageLength                uint16
+		MessageHeader                Header
 	}
-	if err := binary.Read(r, binary.LittleEndian, &pk.Nonce); err != nil {
-		return fmt.Errorf("read nonce: %w", err)
+	if err := binary.Read(r, binary.LittleEndian, &prefix); err != nil {
+		return fmt.Errorf("read reliable packet: %w", err)
 	}
-	if err := binary.Read(r, binary.LittleEndian, &pk.Sequence); err != nil {
-		return fmt.Errorf("read sequence: %w", err)
+	if id := prefix.MessageHeader.PacketID; id != IDMessagePacket {
+		return fmt.Errorf("unexpected encapsulated packet ID: %d", id)
 	}
-	payload, err := io.ReadAll(r)
-	if err != nil {
-		return fmt.Errorf("read encapsulated packet: %w", err)
-	}
-	h, body, err := readPayload(payload)
-	if err != nil {
-		return fmt.Errorf("read encapsulated packet: %w", err)
-	}
-	if h.PacketID != IDMessagePacket {
-		return fmt.Errorf("unexpected encapsulated packet ID: %d", h.PacketID)
-	}
-	pk.SenderID = h.SenderID
-	if err := pk.Message.Read(body); err != nil {
+	pk.RecipientID, pk.Nonce, pk.Sequence = prefix.RecipientID, prefix.Nonce, prefix.Sequence
+	pk.SenderID = prefix.MessageHeader.SenderID
+	if err := pk.Message.Read(r); err != nil {
 		return fmt.Errorf("read encapsulated message: %w", err)
 	}
 	return nil
@@ -63,8 +55,6 @@ func (pk *ReliablePacket) Read(r io.Reader) error {
 
 // Write ...
 func (pk *ReliablePacket) Write(w io.Writer) {
-	_ = binary.Write(w, binary.LittleEndian, pk.RecipientID)
-	_ = binary.Write(w, binary.LittleEndian, pk.Nonce)
-	_ = binary.Write(w, binary.LittleEndian, pk.Sequence)
+	_ = binary.Write(w, binary.LittleEndian, [3]uint64{pk.RecipientID, pk.Nonce, pk.Sequence})
 	_, _ = w.Write(marshalPayload(&pk.Message, pk.SenderID))
 }

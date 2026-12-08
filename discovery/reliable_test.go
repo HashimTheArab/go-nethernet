@@ -110,9 +110,10 @@ func TestSignalRepeatsReliablePacketAtVanillaIntervals(t *testing.T) {
 		if want := []int64{0, 100, 300, 700, 1200, 1700, 2200, 2700}; !slices.Equal(at, want) {
 			t.Fatalf("sent at %v ms, want %v", at, want)
 		}
-		if len(l.pending) != 0 {
-			t.Fatalf("%d packets still pending after giving up", len(l.pending))
-		}
+		l.pending.Range(func(k, _ any) bool {
+			t.Fatalf("%+v still pending after giving up", k)
+			return false
+		})
 	})
 }
 
@@ -169,6 +170,40 @@ func TestReliablePacketIsAcknowledgedEachTimeAndDeliveredOnce(t *testing.T) {
 		t.Fatalf("delivered %d signals, want 1", len(recorder.signals))
 	}
 	assertSignalReceived(t, recorder, signal, testPeerID)
+}
+
+func TestFullReceivedListKeepsAcceptingOtherPeers(t *testing.T) {
+	l, conn := newReliableTestListener()
+	const floodID uint64 = 3
+	for sequence := range uint64(maxReceived) {
+		flood := &ReliablePacket{RecipientID: testLocalID, Sequence: sequence + 1, SenderID: floodID}
+		if err := l.handlePacket(Marshal(flood, floodID), testPeerAddr); err != nil {
+			t.Fatalf("handlePacket(flood): %v", err)
+		}
+	}
+	conn.sent = nil
+	recorder := newSignalRecorder()
+	defer l.Notify(recorder)()
+
+	signal := &nethernet.Signal{Type: nethernet.SignalTypeOffer, ConnectionID: 42, Data: "offer"}
+	b := Marshal(&ReliablePacket{
+		RecipientID: testLocalID,
+		Sequence:    1,
+		SenderID:    testPeerID,
+		Message:     MessagePacket{RecipientID: testLocalID, Data: signal.String()},
+	}, testPeerID)
+	for range 2 {
+		if err := l.handlePacket(b, testPeerAddr); err != nil {
+			t.Fatalf("handlePacket: %v", err)
+		}
+	}
+	if len(conn.sent) != 2 || len(recorder.signals) != 1 {
+		t.Fatalf("sent %d acknowledgements and delivered %d signals, want 2 and 1", len(conn.sent), len(recorder.signals))
+	}
+	assertSignalReceived(t, recorder, signal, testPeerID)
+	if len(l.received) != maxReceived {
+		t.Fatalf("remembered %d packets, want %d", len(l.received), maxReceived)
+	}
 }
 
 // Vanilla neither acknowledges nor delivers version 0 and sequence 0.
@@ -231,7 +266,6 @@ func newReliableTestListener() (*Listener, *recordConn) {
 		addresses: make(map[uint64]address),
 		notifiers: make(map[uint32]nethernet.Notifier),
 		nonce:     9,
-		pending:   make(map[reliableKey]chan struct{}),
 		received:  make(map[reliableKey]time.Time),
 		closed:    make(chan struct{}),
 	}, conn

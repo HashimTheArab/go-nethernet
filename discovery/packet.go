@@ -82,9 +82,17 @@ func unmarshal(b []byte) (Packet, Header, error) {
 	if checksum := hash.Sum(nil); !bytes.Equal(b[:32], checksum) {
 		return nil, Header{}, fmt.Errorf("checksum mismatch: %x != %x", b[:32], checksum)
 	}
-	h, body, err := readPayload(payload)
-	if err != nil {
-		return nil, Header{}, err
+	if len(payload) < 4 {
+		return nil, Header{}, io.ErrUnexpectedEOF
+	}
+	// Vanilla drops payloads shorter than their declared length but reads past it.
+	if declared := binary.LittleEndian.Uint16(payload); len(payload) < int(declared) {
+		return nil, Header{}, fmt.Errorf("payload length %d is less than declared %d", len(payload), declared)
+	}
+	buf := bytes.NewBuffer(payload[2:])
+	var h Header
+	if err := h.Read(buf); err != nil {
+		return nil, Header{}, fmt.Errorf("read header: %w", err)
 	}
 
 	var pk Packet
@@ -102,28 +110,10 @@ func unmarshal(b []byte) (Packet, Header, error) {
 	default:
 		return nil, h, fmt.Errorf("unknown packet ID: %d", h.PacketID)
 	}
-	if err := pk.Read(body); err != nil {
+	if err := pk.Read(buf); err != nil {
 		return nil, h, err
 	}
 	return pk, h, nil
-}
-
-// readPayload checks the length prefix of a decrypted payload and decodes its Header.
-// The returned [io.Reader] holds the packet data that follows.
-func readPayload(payload []byte) (Header, io.Reader, error) {
-	if len(payload) < 4 {
-		return Header{}, nil, io.ErrUnexpectedEOF
-	}
-	// Vanilla drops payloads shorter than their declared length but reads past it.
-	if declared := binary.LittleEndian.Uint16(payload); len(payload) < int(declared) {
-		return Header{}, nil, fmt.Errorf("payload length %d is less than declared %d", len(payload), declared)
-	}
-	buf := bytes.NewBuffer(payload[2:])
-	var h Header
-	if err := h.Read(buf); err != nil {
-		return Header{}, nil, fmt.Errorf("read header: %w", err)
-	}
-	return h, buf, nil
 }
 
 // readRemaining skips a uint32 length prefix and returns every byte after it,
