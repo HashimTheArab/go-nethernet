@@ -60,14 +60,24 @@ func TestReliablePacketLayout(t *testing.T) {
 	}
 }
 
-func TestReliablePacketRejectsNestedReliablePacket(t *testing.T) {
-	inner := marshalPayload(&ReliablePacket{Sequence: 1}, testPeerID)
-	_, _, err := Unmarshal(rawPacket(IDReliablePacket, func(body *bytes.Buffer) {
-		body.Write(make([]byte, 24))
-		body.Write(inner)
-	}))
-	if err == nil {
-		t.Fatal("Unmarshal accepted a reliable packet inside another")
+func TestReliablePacketRejectsInvalidEncapsulatedPacket(t *testing.T) {
+	message := marshalPayload(&MessagePacket{RecipientID: testLocalID, Data: "Ping"}, testPeerID)
+	for _, tt := range []struct {
+		name  string
+		inner []byte
+	}{
+		{name: "reliable packet", inner: marshalPayload(&ReliablePacket{Sequence: 1}, testPeerID)},
+		{name: "shorter than declared", inner: message[:len(message)-1]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := Unmarshal(rawPacket(IDReliablePacket, func(body *bytes.Buffer) {
+				body.Write(make([]byte, 24))
+				body.Write(tt.inner)
+			}))
+			if err == nil {
+				t.Fatal("Unmarshal accepted the packet")
+			}
+		})
 	}
 }
 
