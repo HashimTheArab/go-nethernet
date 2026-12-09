@@ -86,6 +86,9 @@ func (conf ListenConfig) Listen(addr string) (*Listener, error) {
 		notifiers: make(map[uint32]nethernet.Notifier),
 		responses: make(map[uint64]response),
 
+		nonce:    rand.Uint64(),
+		received: make(map[reliableKey]time.Time),
+
 		closed: make(chan struct{}),
 	}
 	// A dual-stack socket joins [ff02::1], as vanilla's does; a socket without IPv6 leaves IPv6 discovery off.
@@ -190,6 +193,14 @@ type Listener struct {
 	hostIPs   []net.IP
 	hostIPsAt time.Time
 
+	// nonce and sequence identify each ReliablePacket sent by the Listener.
+	nonce    uint64
+	sequence atomic.Uint64
+	// pending holds the reliableKey of each ReliablePacket sent that is not acknowledged yet.
+	pending sync.Map
+	// received holds the time each ReliablePacket first arrived. Only the listen goroutine uses it.
+	received map[reliableKey]time.Time
+
 	// closed is a channel that is closed when the Listener closes.
 	closed chan struct{}
 	// once ensures the Listener is closed only once.
@@ -197,6 +208,8 @@ type Listener struct {
 }
 
 // Signal sends a NetherNet signal to the corresponding address for the network ID.
+// A peer that supports [ReliablePacket] is sent one, which is repeated in the background until it
+// is acknowledged. An older peer is sent a single [MessagePacket].
 func (l *Listener) Signal(ctx context.Context, signal *nethernet.Signal) error {
 	select {
 	case <-ctx.Done():
@@ -218,10 +231,14 @@ func (l *Listener) Signal(ctx context.Context, signal *nethernet.Signal) error {
 			return fmt.Errorf("no address found for network ID: %d", networkID)
 		}
 
-		return l.write(&MessagePacket{
+		msg := &MessagePacket{
 			RecipientID: networkID,
 			Data:        signal.String(),
-		}, addr.addr)
+		}
+		if addr.version == 0 {
+			return l.write(msg, addr.addr)
+		}
+		return l.writeReliable(msg, addr.addr)
 	}
 }
 
@@ -268,11 +285,10 @@ func (l *Listener) LAN() bool {
 	return true
 }
 
-// MaxSignalLength returns the longest signal a message carries within the data length vanilla declares.
-// Such a message fits one datagram down to IPv6's 1280-byte minimum MTU; Xbox consoles lose an answer
-// split into IP fragments.
+// MaxSignalLength returns the longest signal a ReliablePacket carries within maxDatagramSize.
+// Xbox consoles lose an answer split into IP fragments.
 func (l *Listener) MaxSignalLength() int {
-	return maxDeclaredMessageData
+	return maxReliableMessageData
 }
 
 // NetworkID returns the numerical NetherNet network ID for the Listener in string form.
@@ -339,11 +355,12 @@ func (l *Listener) write(pk Packet, addr net.Addr) error {
 // handlePacket handles a packet data received from the remote network. An addr will be mapped
 // for the NetherNet ID for future use in [NetherNet.Signal], if decoding was successful.
 func (l *Listener) handlePacket(data []byte, addr net.Addr) error {
-	pk, senderID, err := Unmarshal(data)
+	pk, h, err := unmarshal(data)
 	if err != nil {
 		return fmt.Errorf("decode: %w", err)
 	}
 
+	senderID := h.SenderID
 	if senderID == l.conf.NetworkID {
 		return nil
 	}
@@ -353,7 +370,7 @@ func (l *Listener) handlePacket(data []byte, addr net.Addr) error {
 		now := time.Now()
 		l.addressesMu.Lock()
 		l.deleteInactiveAddressesLocked(now)
-		l.addresses[senderID] = address{networkID: senderID, t: now, addr: addr}
+		l.addresses[senderID] = address{networkID: senderID, version: h.Version, t: now, addr: addr}
 		l.addressesMu.Unlock()
 	}
 
@@ -364,6 +381,10 @@ func (l *Listener) handlePacket(data []byte, addr net.Addr) error {
 		err = l.handleResponse(pk, senderID)
 	case *MessagePacket:
 		err = l.handleMessage(pk, senderID, addr)
+	case *ReliablePacket:
+		err = l.handleReliable(pk, h, addr)
+	case *AcknowledgementPacket:
+		l.handleAcknowledgement(pk, senderID)
 	default:
 		err = fmt.Errorf("unknown packet: %T", pk)
 	}
@@ -692,6 +713,8 @@ const addressLifetime = time.Minute
 type address struct {
 	// networkID is the NetherNet network ID in packets sent from the addr.
 	networkID uint64
+	// version is the Header.Version of the last packet received from networkID.
+	version uint64
 	// t is the last timestamp that the packet was received from the addr with networkID.
 	t time.Time
 	// addr is the UDP address known for sending packets with the networkID.
