@@ -556,12 +556,16 @@ func TestListenerPendingOwnerHandlesDirectSignalsAndDuplicates(t *testing.T) {
 	if conn.Context().Err() != nil {
 		t.Fatal("duplicate offer closed the original pending connection")
 	}
+	remoteCandidates := func() int {
+		conn.candidatesMu.Lock()
+		defer conn.candidatesMu.Unlock()
+		return len(conn.candidates)
+	}
+	before := remoteCandidates()
 	if !l.NotifySignal(&Signal{Type: SignalTypeCandidate, ConnectionID: 1, NetworkID: "remote", Data: "candidate:1 1 udp 2130706431 127.0.0.1 9 typ host"}) {
 		t.Fatal("candidate was rejected after Conn publication")
 	}
-	select {
-	case <-conn.candidateReceived:
-	default:
+	if remoteCandidates() != before+1 {
 		t.Fatal("NotifySignal returned before delivering the candidate")
 	}
 	if !l.NotifySignal(&Signal{Type: SignalTypeError, ConnectionID: 1, NetworkID: "remote", Data: strconv.Itoa(ErrorCodeGenericFailure)}) {

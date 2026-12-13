@@ -4,7 +4,7 @@ go 1.24.0
 
 require (
 	github.com/andreburgaud/crypt2go v1.8.0
-	github.com/go-jose/go-jose/v4 v4.1.4
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/pion/ice/v5 v5.0.0-rc.11.0.20261212222554-8f1ce9914e10
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/pion/stun/v5 v5.0.0-rc.4

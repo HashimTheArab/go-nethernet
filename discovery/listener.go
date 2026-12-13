@@ -45,6 +45,14 @@ type ListenConfig struct {
 	Stats *Stats
 }
 
+// Listen starts listening on the specified address using a zero ListenConfig.
+// An empty address binds port 7551 or else an ephemeral port, so requests sent
+// to 7551 only reach the first Listener on a host. Any other address either binds
+// or returns an error.
+func Listen(addr string) (*Listener, error) {
+	return ListenConfig{}.Listen(addr)
+}
+
 // Stats counts discovery traffic. Each counter only grows.
 type Stats struct {
 	RequestsIPv4  atomic.Uint64 // requests from IPv4 sources, including IPv4-mapped ones
