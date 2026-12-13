@@ -18,6 +18,8 @@ func TestPacketIDsStayStable(t *testing.T) {
 		{name: "request", got: IDRequestPacket, want: 0},
 		{name: "response", got: IDResponsePacket, want: 1},
 		{name: "message", got: IDMessagePacket, want: 2},
+		{name: "reliable", got: IDReliablePacket, want: 3},
+		{name: "acknowledgement", got: IDAcknowledgementPacket, want: 4},
 	}
 
 	for _, tt := range tests {
@@ -209,11 +211,17 @@ func sealPayload(payload []byte) []byte {
 	return append(hash.Sum(nil), encrypt(payload)...)
 }
 
-// A signal of the length a Listener allows fits one datagram on a link with IPv6's minimum MTU.
+// The length a Listener allows is the longest signal that fits one datagram on a link with IPv6's minimum MTU.
 func TestMaxSignalLengthFitsOneDatagram(t *testing.T) {
-	pk := &MessagePacket{RecipientID: 1<<64 - 1, Data: strings.Repeat("x", (&Listener{}).MaxSignalLength())}
-	if n := len(Marshal(pk, 1<<64-1)); n > maxDatagramSize {
-		t.Fatalf("message is %d bytes, want at most %d", n, maxDatagramSize)
+	limit := (&Listener{}).MaxSignalLength()
+	for _, tc := range []struct {
+		length int
+		fits   bool
+	}{{limit, true}, {limit + 1, false}} {
+		n := len(Marshal(&ReliablePacket{Message: MessagePacket{Data: strings.Repeat("x", tc.length)}}, 1<<64-1))
+		if (n <= maxDatagramSize) != tc.fits {
+			t.Fatalf("reliable packet with %d bytes of data is %d bytes, want fits = %v within %d", tc.length, n, tc.fits, maxDatagramSize)
+		}
 	}
 }
 
