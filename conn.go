@@ -19,9 +19,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/pion/ice/v4"
+	"github.com/pion/ice/v5"
 	"github.com/pion/sdp/v3"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
 
 // Conn is an implementation of [net.Conn] for a peer connection between a specific remote
@@ -451,7 +451,7 @@ func (conn *Conn) Abort() error {
 var ErrICEConnectFailed = errors.New("nethernet: ICE transport failed to connect to the remote network")
 
 // ErrClosedByPeer is matched by a Conn's close cause when the connection ended before ICE failed:
-// the remote peer closed a data channel or the SCTP association.
+// the remote peer closed a data channel, the SCTP association or DTLS.
 var ErrClosedByPeer = errors.New("nethernet: closed by remote peer")
 
 // ErrTransportFailed is matched by a Conn's close cause when ICE failed after connecting, as when the
@@ -667,8 +667,10 @@ func (conn *Conn) handleTransports() {
 	})
 	conn.dtls.OnStateChange(func(state webrtc.DTLSTransportState) {
 		switch state {
-		case webrtc.DTLSTransportStateClosed, webrtc.DTLSTransportStateFailed:
-			// This handler function itself is invoked while holding an internal lock, so call close in a goroutine to avoid deadlock.
+		case webrtc.DTLSTransportStateClosed:
+			// DTLS close_notify can arrive before SCTP reports the peer's shutdown.
+			go conn.close(fmt.Errorf("%w: DTLS transport closed", ErrClosedByPeer))
+		case webrtc.DTLSTransportStateFailed:
 			go conn.close(fmt.Errorf("nethernet: DTLS transport entered unrecoverable state: %s", state))
 		default:
 		}
@@ -747,8 +749,13 @@ func parseRemoteCandidate(data string) (webrtc.ICECandidate, error) {
 		Typ:        webrtc.ICECandidateType(candidate.Type()),
 		TCPType:    candidate.TCPType().String(),
 	}
-	if r := candidate.RelatedAddress(); r != nil {
-		i.RelatedAddress, i.RelatedPort = r.Address, uint16(r.Port)
+	if addr, ok := candidate.GetExtension("raddr"); ok {
+		port, _ := candidate.GetExtension("rport")
+		n, err := strconv.ParseUint(port.Value, 10, 16)
+		if err != nil {
+			return webrtc.ICECandidate{}, fmt.Errorf("parse related port: %w", err)
+		}
+		i.RelatedAddress, i.RelatedPort = addr.Value, uint16(n)
 	}
 	return i, nil
 }
@@ -1204,7 +1211,7 @@ func newConn(api *webrtc.API, gathererOpts webrtc.ICEGatherOptions, id uint64, n
 		return nil, wrapSignalError(fmt.Errorf("create ICE gatherer: %w", err), ErrorCodeFailedToCreatePeerConnection)
 	}
 	iceTransport := api.NewICETransport(gatherer)
-	dtlsTransport, err := api.NewDTLSTransport(iceTransport, nil)
+	dtlsTransport, err := api.NewDataOnlyDTLSTransport(iceTransport, nil)
 	if err != nil {
 		return nil, wrapSignalError(fmt.Errorf("create DTLS transport: %w", err), ErrorCodeFailedToCreatePeerConnection)
 	}
