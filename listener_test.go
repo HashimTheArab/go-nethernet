@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
 
 func TestListenerTimeoutReplyUsesConnContext(t *testing.T) {
@@ -962,7 +962,7 @@ func dialAcceptedListener(t *testing.T, client, server Signaling) (*Listener, *C
 // dialAcceptedListenerWith is dialAcceptedListener with the given Dialer.
 func dialAcceptedListenerWith(t *testing.T, dialer Dialer, client, server Signaling) (*Listener, *Conn, *Conn) {
 	t.Helper()
-	l, err := (ListenConfig{AllowAnonymous: true}).Listen(server)
+	l, err := (ListenConfig{AllowAnonymous: true, API: dialer.API}).Listen(server)
 	if err != nil {
 		t.Fatalf("Listen() error = %v", err)
 	}

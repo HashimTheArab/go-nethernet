@@ -4,8 +4,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/pion/stun/v4"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/stun/v5"
+	"github.com/pion/webrtc/v5"
 )
 
 // Credentials holds the configuration for ICE servers used for gathering local ICE candidates.

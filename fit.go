@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
 
 // fitSignal encodes desc as the data of signal. With a non-zero limit, it drops the bundled candidates

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/pion/sdp/v3"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
 
 // The host candidates of a laptop answering an Xbox on 10.0.0.28 over LAN: VPN, container and
