@@ -31,3 +31,7 @@ require (
 	golang.org/x/sys v0.41.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
+
+replace github.com/pion/webrtc/v4 => github.com/lunar-bedrock/webrtc/v4 v4.2.27-0.20261213064021-cf56cdb08a31
+
+replace github.com/pion/sctp => github.com/lunar-bedrock/sctp v1.12.2-0.20261213055653-bf1bba54f4eb

@@ -417,6 +417,7 @@ func (conn *Conn) snapshotChannels() [messageReliabilityCapacity]*dataChannel {
 // and ICE transports of the Conn. An error may be returned using [errors.Join], which contains
 // non-nil errors encountered during closure.
 func (conn *Conn) Close() (err error) {
+	conn.Uncork()
 	conn.drain(closeDrainTimeout)
 	// Closing a Pion data channel discards messages it has yet to deliver, so only do it to
 	// notify a remote peer that is still connected.
@@ -429,6 +430,13 @@ func (conn *Conn) Close() (err error) {
 	}
 	return errors.Join(err, conn.close(net.ErrClosed))
 }
+
+// Cork lets a burst of messages share packets. It is best-effort, not a delivery barrier:
+// held messages also go out once they fill a packet or anything else wakes the sender.
+func (conn *Conn) Cork() { conn.sctp.Cork() }
+
+// Uncork sends the messages held since Cork.
+func (conn *Conn) Uncork() { conn.sctp.Uncork() }
 
 // Abort closes the Conn like Close, but discards data the remote peer has yet to acknowledge
 // instead of waiting for it. It also ends a Close that is still waiting.

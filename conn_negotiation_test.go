@@ -904,3 +904,75 @@ func BenchmarkSendReceive(b *testing.B) {
 		})
 	}
 }
+
+// TestCork covers a corked Conn: small messages wait for Uncork, Close, or traffic from the peer, a full
+// packet waits for nothing, and each arrives as its own message in order.
+func TestCork(t *testing.T) {
+	full := string(bytes.Repeat([]byte("d"), 2048))
+	for _, tc := range []struct {
+		name    string
+		want    []string
+		release string // empty when the messages must arrive without a release
+	}{
+		{name: "uncork", want: []string{"a", "bb", "ccc"}, release: "uncork"},
+		{name: "close", want: []string{"a", "bb", "ccc"}, release: "close"},
+		{name: "peer write", want: []string{"a", "bb", "ccc"}, release: "peer write"},
+		{name: "full packet", want: []string{"a", full}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, serverConn := dialPair(t)
+			server := serverConn.(*Conn)
+			received := make(chan string, len(tc.want))
+			go func() {
+				for {
+					pk, err := conn.(*Conn).ReadPacket()
+					if err != nil {
+						return
+					}
+					received <- string(pk)
+				}
+			}()
+
+			// Any other wake-up of the SCTP writer sends held messages too, so start from a quiet
+			// connection: everything acknowledged and no delayed SACK owed (200 ms).
+			awaitNothingBuffered(t, server)
+			awaitNothingBuffered(t, conn.(*Conn))
+			time.Sleep(300 * time.Millisecond)
+
+			server.Cork()
+			for _, m := range tc.want {
+				if _, err := server.Write([]byte(m)); err != nil {
+					t.Fatalf("Write(%d bytes) error = %v", len(m), err)
+				}
+			}
+			if tc.release != "" {
+				select {
+				case m := <-received:
+					t.Fatalf("corked message %q arrived", m)
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+			switch tc.release {
+			case "uncork":
+				server.Uncork()
+			case "close":
+				go func() { _ = server.Close() }()
+			case "peer write":
+				// The server acknowledges the peer's message, which also sends what it holds.
+				if _, err := conn.Write([]byte("x")); err != nil {
+					t.Fatalf("peer Write error = %v", err)
+				}
+			}
+			for _, m := range tc.want {
+				select {
+				case got := <-received:
+					if got != m {
+						t.Fatalf("received %d bytes, want %d", len(got), len(m))
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("message of %d bytes did not arrive", len(m))
+				}
+			}
+		})
+	}
+}
