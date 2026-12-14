@@ -809,8 +809,8 @@ func hostInterfaces(all []*transport.Interface) []*transport.Interface {
 	hosts := make([]*transport.Interface, 0, len(all))
 	for _, ifc := range all {
 		hasPrefix := func(prefix string) bool { return strings.HasPrefix(ifc.Name, prefix) }
-		// Unix names, then the default Windows connection names, which Go reports as the interface name.
-		if ifc.Flags&net.FlagRunning == 0 || slices.ContainsFunc([]string{"vmnet", "vnic", "vboxnet", "VMware Network Adapter", "VirtualBox Host-Only"}, hasPrefix) {
+		// libwebrtc's set: the Unix names, and on Windows only VMware's host adapters, by their default connection name.
+		if ifc.Flags&net.FlagRunning == 0 || slices.ContainsFunc([]string{"vmnet", "vnic", "vboxnet", "VMware Network Adapter"}, hasPrefix) {
 			continue
 		}
 		host := transport.NewInterface(ifc.Interface)
