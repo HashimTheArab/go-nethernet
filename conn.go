@@ -782,7 +782,8 @@ const maxMessageSize = 262143
 const vanillaSCTPReceiveWindow = 5 << 20
 
 // NewSettingEngine returns a [webrtc.SettingEngine] with vanilla's SCTP receive window, and a network that offers
-// no host candidate for a stopped or virtual machine adapter. SetNet on the result replaces that network.
+// no host candidate for a stopped or virtual machine adapter, or for a MAC-derived IPv6 address, even where that
+// is the machine's only IPv6 address. SetNet on the result replaces that network.
 func NewSettingEngine() webrtc.SettingEngine {
 	var settings webrtc.SettingEngine
 	settings.SetSCTPMaxReceiveBufferSize(vanillaSCTPReceiveWindow)
@@ -816,7 +817,7 @@ func hostInterfaces(all []*transport.Interface) []*transport.Interface {
 		host := transport.NewInterface(ifc.Interface)
 		addrs, _ := ifc.Addrs()
 		for _, addr := range addrs {
-			if hostAddress(addr, addrs) {
+			if hostAddress(addr) {
 				host.AddAddress(addr)
 			}
 		}
@@ -825,9 +826,9 @@ func hostInterfaces(all []*transport.Interface) []*transport.Interface {
 	return hosts
 }
 
-// hostAddress reports whether addr, one of an interface's addrs, is worth a host candidate. 0.0.0.0/8 is not.
-// A MAC-derived IPv6 address is not either, where the interface has another address in the same /64.
-func hostAddress(addr net.Addr, addrs []net.Addr) bool {
+// hostAddress reports whether addr is worth a host candidate. 0.0.0.0/8 is not, and neither is a MAC-derived
+// IPv6 address, which would tell every peer the adapter's hardware address.
+func hostAddress(addr net.Addr) bool {
 	ipNet, ok := addr.(*net.IPNet)
 	if !ok {
 		return true
@@ -835,10 +836,7 @@ func hostAddress(addr net.Addr, addrs []net.Addr) bool {
 	if ip4 := ipNet.IP.To4(); ip4 != nil {
 		return ip4[0] != 0
 	}
-	return !macDerived(ipNet.IP) || !slices.ContainsFunc(addrs, func(other net.Addr) bool {
-		o, ok := other.(*net.IPNet)
-		return ok && len(o.IP) == net.IPv6len && !macDerived(o.IP) && slices.Equal(o.IP[:8], ipNet.IP[:8])
-	})
+	return !macDerived(ipNet.IP)
 }
 
 // macDerived reports whether ip is an IPv6 address with an EUI-64 interface identifier of a universal MAC.
