@@ -980,7 +980,7 @@ func answerMediaKeys(d *sdp.SessionDescription) []string {
 }
 
 // gatherCandidates blocks until local ICE gathering completes and returns every
-// candidate produced by the gatherer.
+// candidate produced by the gatherer that signaledCandidate signals.
 //
 // It is used for non-trickle ICE, where all local candidates must be known
 // before the offer or answer is encoded so they can be embedded into the SDP.
@@ -996,7 +996,9 @@ func (conn *Conn) gatherCandidates(ctx context.Context) ([]webrtc.ICECandidate, 
 			return
 		}
 		conn.recordLocalCandidate(*candidate)
-		candidates = append(candidates, conn.signaledCandidate(*candidate))
+		if signaled, ok := conn.signaledCandidate(*candidate); ok {
+			candidates = append(candidates, signaled)
+		}
 	})
 	if err := conn.gatherer.Gather(); err != nil {
 		return nil, fmt.Errorf("start gathering local candidates: %w", err)
@@ -1011,17 +1013,21 @@ func (conn *Conn) gatherCandidates(ctx context.Context) ([]webrtc.ICECandidate, 
 	}
 }
 
-// signaledCandidate returns a local candidate as signaled to the remote peer: relay-only gathering
-// blanks a relay candidate's related address, the local one it was allocated from, as libwebrtc does.
-func (conn *Conn) signaledCandidate(candidate webrtc.ICECandidate) webrtc.ICECandidate {
-	if !conn.relayOnly || candidate.Typ != webrtc.ICECandidateTypeRelay {
-		return candidate
+// signaledCandidate returns a local candidate as signaled to the remote peer, and false for one not signaled:
+// a server-reflexive candidate with a MAC-derived address. A related address is blanked where it is MAC-derived,
+// and on a relay candidate of relay-only gathering, which was allocated from it, as libwebrtc does.
+func (conn *Conn) signaledCandidate(candidate webrtc.ICECandidate) (webrtc.ICECandidate, bool) {
+	if candidate.Typ == webrtc.ICECandidateTypeSrflx && macDerived(net.ParseIP(candidate.Address)) {
+		return candidate, false
+	}
+	if (!conn.relayOnly || candidate.Typ != webrtc.ICECandidateTypeRelay) && !macDerived(net.ParseIP(candidate.RelatedAddress)) {
+		return candidate, true
 	}
 	candidate.RelatedAddress, candidate.RelatedPort = "0.0.0.0", 0
 	if ip, err := netip.ParseAddr(candidate.Address); err == nil && ip.Is6() {
 		candidate.RelatedAddress = "::"
 	}
-	return candidate
+	return candidate, true
 }
 
 // ErrNoCandidates is returned by a relay-only dial whose gathering ends without a single candidate,
@@ -1049,9 +1055,13 @@ func (conn *Conn) trickleCandidates(signaling Signaling) error {
 			return
 		}
 		conn.recordLocalCandidate(*candidate)
+		signaled, ok := conn.signaledCandidate(*candidate)
+		if !ok {
+			return
+		}
 		// Signal the local candidate in a goroutine so candidate gathering is never blocked by signaling.
 		// It uses [Conn.Context] as the parent context so signaling stops once the connection is closed.
-		go conn.trickleCandidate(signaling, formatICECandidate(int(candidateIndex.Add(1)-1), conn.signaledCandidate(*candidate), conn.description.ICE, true))
+		go conn.trickleCandidate(signaling, formatICECandidate(int(candidateIndex.Add(1)-1), signaled, conn.description.ICE, true))
 	})
 	return conn.gatherer.Gather()
 }

@@ -506,34 +506,62 @@ func TestLatencyExcludesDelayedAcknowledgement(t *testing.T) {
 	}
 }
 
-// Relay-only gathering signals relay candidates without the local address they were allocated from.
-func TestSignaledCandidateHidesRelayRelatedAddress(t *testing.T) {
+// Relay-only gathering signals relay candidates without the local address they were allocated from, and no
+// gathering signals a MAC-derived related address or one a STUN server saw.
+func TestSignaledCandidateHidesLocalAddress(t *testing.T) {
 	t.Parallel()
-	relay := webrtc.ICECandidate{Foundation: "1", Protocol: webrtc.ICEProtocolUDP, Address: "203.0.113.7", Port: 50000, Typ: webrtc.ICECandidateTypeRelay, RelatedAddress: "198.51.100.20", RelatedPort: 41000}
-	relay6 := relay
-	relay6.Address = "2001:db8::7"
-	srflx := relay
-	srflx.Typ = webrtc.ICECandidateTypeSrflx
+	const mac, local, near, shifted = "2001:db8:5:6:21c:91ff:fe5e:7d11", "2001:db8:5:6:1c:91ff:fe5e:7d11", "2001:db8:5:6:21c:91ff:ee5e:7d11", "2001:db8:5:6:2ff:fe1c:915e:7d11"
+	candidate := func(typ webrtc.ICECandidateType, address, related string) webrtc.ICECandidate {
+		return webrtc.ICECandidate{Foundation: "1", Protocol: webrtc.ICEProtocolUDP, Address: address, Port: 50000, Typ: typ, RelatedAddress: related, RelatedPort: 41000}
+	}
+	const host, srflx, relay = webrtc.ICECandidateTypeHost, webrtc.ICECandidateTypeSrflx, webrtc.ICECandidateTypeRelay
 
 	for name, test := range map[string]struct {
-		relayOnly   bool
-		candidate   webrtc.ICECandidate
-		wantAddress string
-		wantPort    uint16
+		relayOnly bool
+		candidate webrtc.ICECandidate
+		// want is the related address signaled with a port, or blank with port 0. No address is not signaled.
+		want string
 	}{
-		"relay-only IPv4 relay": {true, relay, "0.0.0.0", 0},
-		"relay-only IPv6 relay": {true, relay6, "::", 0},
-		"all-candidate relay":   {false, relay, "198.51.100.20", 41000},
-		"relay-only srflx":      {true, srflx, "198.51.100.20", 41000},
+		"relay-only IPv4 relay": {true, candidate(relay, "203.0.113.7", "198.51.100.20"), "0.0.0.0"},
+		"relay-only IPv6 relay": {true, candidate(relay, "2001:db8::7", "198.51.100.20"), "::"},
+		"all-candidate relay":   {false, candidate(relay, "203.0.113.7", "198.51.100.20"), "198.51.100.20"},
+		"relay-only srflx":      {true, candidate(srflx, "203.0.113.7", "198.51.100.20"), "198.51.100.20"},
+
+		"MAC-derived srflx":               {false, candidate(srflx, mac, "::"), ""},
+		"MAC-derived srflx, relay-only":   {true, candidate(srflx, mac, "::"), ""},
+		"locally administered srflx":      {false, candidate(srflx, local, "::"), "::"},
+		"near-miss srflx":                 {false, candidate(srflx, near, "::"), "::"},
+		"shifted srflx":                   {false, candidate(srflx, shifted, "::"), "::"},
+		"IPv4 srflx":                      {false, candidate(srflx, "203.0.113.7", "192.168.1.20"), "192.168.1.20"},
+		"srflx from a MAC-derived socket": {false, candidate(srflx, "2001:db8::7", mac), "::"},
+		"caller's MAC-derived host":       {false, candidate(host, mac, ""), ""},
+		"relay on a MAC-derived server":   {false, candidate(relay, mac, "::"), "::"},
+		"relay over a MAC-derived TCP":    {false, candidate(relay, "203.0.113.7", mac), "0.0.0.0"},
+		"IPv6 relay over MAC-derived TCP": {false, candidate(relay, "2001:db8::7", mac), "::"},
+		"relay over near-miss TCP":        {false, candidate(relay, "203.0.113.7", near), near},
 	} {
-		got := (&Conn{relayOnly: test.relayOnly}).signaledCandidate(test.candidate)
-		if got.RelatedAddress != test.wantAddress || got.RelatedPort != test.wantPort {
-			t.Errorf("%s: related address = %s:%d, want %s:%d", name, got.RelatedAddress, got.RelatedPort, test.wantAddress, test.wantPort)
+		got, signaled := (&Conn{relayOnly: test.relayOnly}).signaledCandidate(test.candidate)
+		if wantSignaled := test.want != "" || test.candidate.Typ == host; signaled != wantSignaled {
+			t.Errorf("%s: signaled = %v, want %v", name, signaled, wantSignaled)
+			continue
 		}
-	}
-	line := formatICECandidate(0, (&Conn{relayOnly: true}).signaledCandidate(relay), webrtc.ICEParameters{UsernameFragment: "u"}, true)
-	if !strings.Contains(line, "raddr 0.0.0.0 rport 0") || strings.Contains(line, "198.51.100.20") {
-		t.Fatalf("signaled candidate %q still names the local address", line)
+		if !signaled {
+			continue
+		}
+		wantPort := uint16(41000)
+		if test.want != test.candidate.RelatedAddress {
+			wantPort = 0
+		}
+		if got.Address != test.candidate.Address || got.RelatedAddress != test.want || got.RelatedPort != wantPort {
+			t.Errorf("%s: signaled %s with related address %s:%d, want %s with %s:%d", name, got.Address, got.RelatedAddress, got.RelatedPort, test.candidate.Address, test.want, wantPort)
+		}
+		line := formatICECandidate(0, got, webrtc.ICEParameters{UsernameFragment: "u"}, true)
+		if parsed, err := parseRemoteCandidate(line); err != nil || parsed.Address != got.Address || (got.Typ != host && parsed.RelatedAddress != got.RelatedAddress) {
+			t.Errorf("%s: signaled candidate %q parses as %+v, %v", name, line, parsed, err)
+		}
+		if got.Typ != host && strings.Contains(strings.SplitN(line, " raddr ", 2)[1], mac) {
+			t.Errorf("%s: signaled candidate %q names a MAC-derived related address", name, line)
+		}
 	}
 }
 
