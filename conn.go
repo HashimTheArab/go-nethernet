@@ -21,6 +21,8 @@ import (
 
 	"github.com/pion/ice/v5"
 	"github.com/pion/sdp/v3"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v5"
 )
 
@@ -779,11 +781,69 @@ const maxMessageSize = 262143
 // in place of pion's 1 MiB. A message is delivered only once all of its fragments fit the buffer.
 const vanillaSCTPReceiveWindow = 5 << 20
 
-// NewSettingEngine returns a [webrtc.SettingEngine] with vanilla's SCTP receive window.
+// NewSettingEngine returns a [webrtc.SettingEngine] with vanilla's SCTP receive window, and a network that offers
+// no host candidate for a stopped or virtual machine adapter. SetNet on the result replaces that network.
 func NewSettingEngine() webrtc.SettingEngine {
 	var settings webrtc.SettingEngine
 	settings.SetSCTPMaxReceiveBufferSize(vanillaSCTPReceiveWindow)
+	settings.SetNet(&hostNet{})
 	return settings
+}
+
+// hostNet is the system network as hostInterfaces lists it. It reads the interfaces on every call, so one
+// value serves every connection of a [webrtc.API] and follows a change of network.
+type hostNet struct{ stdnet.Net }
+
+func (*hostNet) Interfaces() ([]*transport.Interface, error) {
+	system, err := stdnet.NewNet()
+	if err != nil {
+		return nil, err
+	}
+	all, _ := system.Interfaces()
+	return hostInterfaces(all), nil
+}
+
+// hostInterfaces returns the running interfaces of all, without the host-only adapters of virtual machines,
+// each with the addresses that hostAddress keeps.
+func hostInterfaces(all []*transport.Interface) []*transport.Interface {
+	hosts := make([]*transport.Interface, 0, len(all))
+	for _, ifc := range all {
+		hasPrefix := func(prefix string) bool { return strings.HasPrefix(ifc.Name, prefix) }
+		// libwebrtc's set: the Unix names, and on Windows only VMware's host adapters, by their default connection name.
+		if ifc.Flags&net.FlagRunning == 0 || slices.ContainsFunc([]string{"vmnet", "vnic", "vboxnet", "VMware Network Adapter"}, hasPrefix) {
+			continue
+		}
+		host := transport.NewInterface(ifc.Interface)
+		addrs, _ := ifc.Addrs()
+		for _, addr := range addrs {
+			if hostAddress(addr, addrs) {
+				host.AddAddress(addr)
+			}
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
+
+// hostAddress reports whether addr, one of an interface's addrs, is worth a host candidate. 0.0.0.0/8 is not.
+// A MAC-derived IPv6 address is not either, where the interface has another address in the same /64.
+func hostAddress(addr net.Addr, addrs []net.Addr) bool {
+	ipNet, ok := addr.(*net.IPNet)
+	if !ok {
+		return true
+	}
+	if ip4 := ipNet.IP.To4(); ip4 != nil {
+		return ip4[0] != 0
+	}
+	return !macDerived(ipNet.IP) || !slices.ContainsFunc(addrs, func(other net.Addr) bool {
+		o, ok := other.(*net.IPNet)
+		return ok && len(o.IP) == net.IPv6len && !macDerived(o.IP) && slices.Equal(o.IP[:8], ipNet.IP[:8])
+	})
+}
+
+// macDerived reports whether ip is an IPv6 address with an EUI-64 interface identifier of a universal MAC.
+func macDerived(ip net.IP) bool {
+	return len(ip) == net.IPv6len && ip[8]&0x02 != 0 && ip[11] == 0xff && ip[12] == 0xfe
 }
 
 // ParseDescription parses a [sdp.SessionDescription] signaled from a remote connection.

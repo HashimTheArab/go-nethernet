@@ -8,6 +8,7 @@ require (
 	github.com/pion/ice/v5 v5.0.0-rc.11.0.20261212222554-8f1ce9914e10
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/pion/stun/v5 v5.0.0-rc.4
+	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/turn/v6 v6.0.0-rc.2
 	github.com/pion/webrtc/v5 v5.0.0-rc.5
 	github.com/wlynxg/anet v0.0.5
@@ -27,7 +28,6 @@ require (
 	github.com/pion/rtp v1.10.6 // indirect
 	github.com/pion/sctp v1.12.1 // indirect
 	github.com/pion/srtp/v3 v3.1.3 // indirect
-	github.com/pion/transport/v5 v5.1.7 // indirect
 	golang.org/x/sys v0.41.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
