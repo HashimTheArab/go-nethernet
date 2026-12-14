@@ -803,32 +803,14 @@ func (*hostNet) Interfaces() ([]*transport.Interface, error) {
 	return hostInterfaces(all), nil
 }
 
-func (n *hostNet) InterfaceByIndex(index int) (*transport.Interface, error) {
-	return n.lookup(func(ifc *transport.Interface) bool { return ifc.Index == index })
-}
-
-func (n *hostNet) InterfaceByName(name string) (*transport.Interface, error) {
-	return n.lookup(func(ifc *transport.Interface) bool { return ifc.Name == name })
-}
-
-func (n *hostNet) lookup(match func(*transport.Interface) bool) (*transport.Interface, error) {
-	ifaces, err := n.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-	if i := slices.IndexFunc(ifaces, match); i >= 0 {
-		return ifaces[i], nil
-	}
-	return nil, transport.ErrInterfaceNotFound
-}
-
 // hostInterfaces returns the running interfaces of all, without the host-only adapters of virtual machines,
 // each with the addresses that hostAddress keeps.
 func hostInterfaces(all []*transport.Interface) []*transport.Interface {
 	hosts := make([]*transport.Interface, 0, len(all))
 	for _, ifc := range all {
-		name := ifc.Name
-		if ifc.Flags&net.FlagRunning == 0 || strings.HasPrefix(name, "vmnet") || strings.HasPrefix(name, "vnic") || strings.HasPrefix(name, "vboxnet") {
+		hasPrefix := func(prefix string) bool { return strings.HasPrefix(ifc.Name, prefix) }
+		// Unix names, then the default Windows connection names, which Go reports as the interface name.
+		if ifc.Flags&net.FlagRunning == 0 || slices.ContainsFunc([]string{"vmnet", "vnic", "vboxnet", "VMware Network Adapter", "VirtualBox Host-Only"}, hasPrefix) {
 			continue
 		}
 		host := transport.NewInterface(ifc.Interface)
@@ -846,21 +828,17 @@ func hostInterfaces(all []*transport.Interface) []*transport.Interface {
 // hostAddress reports whether addr, one of an interface's addrs, is worth a host candidate. 0.0.0.0/8 is not.
 // A MAC-derived IPv6 address is not either, where the interface has another address in the same /64.
 func hostAddress(addr net.Addr, addrs []net.Addr) bool {
-	ip := addrIP(addr)
-	if ip4 := ip.To4(); ip4 != nil {
+	ipNet, ok := addr.(*net.IPNet)
+	if !ok {
+		return true
+	}
+	if ip4 := ipNet.IP.To4(); ip4 != nil {
 		return ip4[0] != 0
 	}
-	return !macDerived(ip) || !slices.ContainsFunc(addrs, func(other net.Addr) bool {
-		o := addrIP(other)
-		return len(o) == net.IPv6len && !macDerived(o) && slices.Equal(o[:8], ip[:8])
+	return !macDerived(ipNet.IP) || !slices.ContainsFunc(addrs, func(other net.Addr) bool {
+		o, ok := other.(*net.IPNet)
+		return ok && len(o.IP) == net.IPv6len && !macDerived(o.IP) && slices.Equal(o.IP[:8], ipNet.IP[:8])
 	})
-}
-
-func addrIP(addr net.Addr) net.IP {
-	if ipNet, ok := addr.(*net.IPNet); ok {
-		return ipNet.IP
-	}
-	return nil
 }
 
 // macDerived reports whether ip is an IPv6 address with an EUI-64 interface identifier of a universal MAC.

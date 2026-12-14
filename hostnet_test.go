@@ -2,7 +2,6 @@ package nethernet
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -38,7 +37,7 @@ func hostAddresses(ifaces []*transport.Interface) []string {
 	for _, ifc := range ifaces {
 		addrs, _ := ifc.Addrs()
 		for _, addr := range addrs {
-			listed = append(listed, ifc.Name+" "+addrIP(addr).String())
+			listed = append(listed, ifc.Name+" "+addr.(*net.IPNet).IP.String())
 		}
 	}
 	slices.Sort(listed)
@@ -67,6 +66,8 @@ func TestHostInterfaces(t *testing.T) {
 				testInterface(t, "vmnet8", running, "172.16.80.1/24"),
 				testInterface(t, "vnic0", running, "10.211.55.2/24"),
 				testInterface(t, "vboxnet0", running, "192.168.56.1/24"),
+				testInterface(t, "VMware Network Adapter VMnet8", running, "192.168.80.1/24"),
+				testInterface(t, "VirtualBox Host-Only Network #2", running, "192.168.57.1/24"),
 			},
 			[]string{},
 		},
@@ -232,8 +233,7 @@ func TestGatherOnManyAdapters(t *testing.T) {
 	}
 }
 
-// The default network lists the machine's interfaces as they are at each call, and finds the same ones by
-// name and index.
+// The default network lists the machine's interfaces as they are at each call.
 func TestHostNetReadsSystemInterfaces(t *testing.T) {
 	settings := NewSettingEngine()
 	if field := reflect.ValueOf(settings).FieldByName("net"); !field.IsValid() || field.IsNil() || field.Elem().Type() != reflect.TypeOf(&hostNet{}) {
@@ -262,19 +262,5 @@ func TestHostNetReadsSystemInterfaces(t *testing.T) {
 	}
 	if got, want := hostAddresses(listed), hostAddresses(hostInterfaces(all)); len(got) == 0 || !slices.Equal(got, want) {
 		t.Fatalf("Interfaces() lists %q, want %q", got, want)
-	}
-
-	for _, ifc := range listed {
-		byName, err := n.InterfaceByName(ifc.Name)
-		if err != nil || byName.Index != ifc.Index {
-			t.Errorf("InterfaceByName(%q) = %v, %v, want index %d", ifc.Name, byName, err, ifc.Index)
-		}
-		byIndex, err := n.InterfaceByIndex(ifc.Index)
-		if err != nil || byIndex.Name != ifc.Name {
-			t.Errorf("InterfaceByIndex(%d) = %v, %v, want %q", ifc.Index, byIndex, err, ifc.Name)
-		}
-	}
-	if _, err := n.InterfaceByName("nethernet-missing"); !errors.Is(err, transport.ErrInterfaceNotFound) {
-		t.Errorf("InterfaceByName of a missing interface: error = %v, want %v", err, transport.ErrInterfaceNotFound)
 	}
 }
