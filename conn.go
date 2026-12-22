@@ -457,6 +457,18 @@ var ErrClosedByPeer = errors.New("nethernet: closed by remote peer")
 // remote peer stops answering. SCTP retransmits without limit, so a silent peer always ends this way.
 var ErrTransportFailed = errors.New("nethernet: transport failed")
 
+// RemoteError is the close cause when the remote peer, or the signaling service on its behalf, signaled
+// that it could not set up or keep the connection.
+type RemoteError struct {
+	// Code is the signaled error code, usually one of the ErrorCode constants.
+	Code int
+}
+
+// Error describes the failure with its code.
+func (e RemoteError) Error() string {
+	return fmt.Sprintf("nethernet: remote peer notified connection failure (code: %d)", e.Code)
+}
+
 // ICEConnectError is the close cause that matches [ErrICEConnectFailed]. It counts the kinds of
 // candidate each side had, so a caller can tell why no path worked without logging an address.
 type ICEConnectError struct {
@@ -714,7 +726,7 @@ func (conn *Conn) handleSignal(signal *Signal) error {
 		if err != nil {
 			return fmt.Errorf("parse error code: %w", err)
 		}
-		cause := fmt.Errorf("nethernet: remote peer notified connection failure (code: %d)", code)
+		cause := RemoteError{Code: int(code)}
 		conn.cancel(cause)
 		go conn.close(cause)
 	default:
