@@ -38,4 +38,4 @@ replace github.com/pion/dtls/v4 => github.com/lunar-bedrock/dtls/v4 v4.0.3-0.202
 
 replace github.com/pion/turn/v6 => github.com/lunar-bedrock/turn/v6 v6.0.0-20261213213509-5b27251cf78a
 
-replace github.com/pion/webrtc/v5 => github.com/lunar-bedrock/webrtc/v5 v5.0.0-20261213200412-3183ae15d5b9
+replace github.com/pion/webrtc/v5 => github.com/lunar-bedrock/webrtc/v5 v5.0.0-20261223025256-9ff1baff884e
