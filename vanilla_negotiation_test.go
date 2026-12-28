@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pion/ice/v5"
+	"github.com/pion/sdp/v3"
+	"github.com/pion/stun/v5"
+	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v5"
 )
 
@@ -332,3 +338,171 @@ func (s *recordingSignaling) Context() context.Context                        { 
 func (*recordingSignaling) Credentials(context.Context) (*Credentials, error) { return nil, nil }
 func (s *recordingSignaling) NetworkID() string                               { return s.id }
 func (*recordingSignaling) PongData([]byte)                                   {}
+
+// A default dialer uses fresh ICE credentials and a session ID that fits an int64.
+func TestOfferValuesMatchVanilla(t *testing.T) {
+	credentials := map[string]bool{}
+	for range 8 { // a random session ID exceeds an int64 half of the time
+		signaling := &recordingSignaling{id: "1", ctx: context.Background(), signals: make(chan *Signal, 64)}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = Dialer{DisableTrickleICE: true}.DialContext(ctx, "2", signaling)
+		}()
+		var offer *Signal
+		select {
+		case offer = <-signaling.signals:
+		case <-time.After(10 * time.Second):
+		}
+		cancel()
+		<-done
+		if offer == nil {
+			t.Fatal("no offer was signaled")
+		}
+
+		var d sdp.SessionDescription
+		if err := d.UnmarshalString(offer.Data); err != nil {
+			t.Fatal(err)
+		}
+		if d.Origin.SessionID > math.MaxInt64 {
+			t.Errorf("session ID %d exceeds an int64", d.Origin.SessionID)
+		}
+		media := d.MediaDescriptions[0]
+		ufrag, _ := media.Attribute("ice-ufrag")
+		pwd, _ := media.Attribute("ice-pwd")
+		if !regexp.MustCompile(`^[A-Za-z0-9+/]{4} [A-Za-z0-9+/]{24}$`).MatchString(ufrag + " " + pwd) {
+			t.Errorf("credentials %q %q are not 4 and 24 ICE characters", ufrag, pwd)
+		}
+		if credentials[pwd] {
+			t.Error("two dials share a password")
+		}
+		credentials[pwd] = true
+		checkOfferCandidates(t, media)
+	}
+}
+
+// checkOfferCandidates returns the first UDP IPv4 host, if the machine has one.
+func checkOfferCandidates(t *testing.T, media *sdp.MediaDescription) ice.Candidate {
+	t.Helper()
+	var first ice.Candidate
+	id := 0
+	for _, attr := range media.Attributes {
+		if !attr.IsICECandidate() {
+			continue
+		}
+		candidate, err := ice.UnmarshalCandidate(attr.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id++
+		if network, ok := candidate.GetExtension("network-id"); !ok || network.Value != strconv.Itoa(id) {
+			t.Errorf("candidate %d has network-id %q, want %d", id, network.Value, id)
+		}
+		if adapter := candidate.Priority() >> 16 & 0xff; adapter > 127 {
+			t.Errorf("candidate %q ranks its adapter %d, want at most 127", attr.Value, adapter)
+		}
+		if first == nil && candidate.Type() == ice.CandidateTypeHost && candidate.NetworkType() == ice.NetworkTypeUDP4 {
+			first = candidate
+			// ICE computes a default for a zero priority, so check the wire value.
+			if got := strings.Fields(attr.Value)[3]; got != "2122260223" {
+				t.Errorf("first UDP IPv4 host priority = %s, want 2122260223", got)
+			}
+		}
+	}
+	return first
+}
+
+// A connectivity check keeps the offered local preference and uses the peer-reflexive type (RFC 8445 §7.1.1).
+func TestOfferPriorityMatchesBindingRequest(t *testing.T) {
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	addr := probe.LocalAddr().(*net.UDPAddr)
+	answer := testAnswerDescription([]string{addr.IP.String()})
+	answer.Candidates[0].Port = uint16(addr.Port)
+	data, err := answer.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	settings := NewSettingEngine()
+	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetNet(&listedNet{all: []*transport.Interface{
+		testInterface(t, "lo", running|net.FlagLoopback, "127.0.0.1/8"),
+	}})
+	dialer := Dialer{
+		API:                     webrtc.NewAPI(webrtc.WithSettingEngine(settings)),
+		ConnectionID:            1,
+		AllowIdentitylessServer: true,
+		DisableTrickleICE:       true,
+	}
+	client, server := newMemorySignalingPair("client", "server")
+	defer client.close()
+	defer server.close()
+	offers, stop := dialer.notifySignals(client.NetworkID(), server)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := dialer.DialContext(ctx, server.NetworkID(), client); ctx.Err() == nil {
+			t.Errorf("dial ended before cancellation: %v", err)
+		}
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	var offer sdp.SessionDescription
+	select {
+	case signal := <-offers:
+		if err := offer.UnmarshalString(signal.Data); err != nil {
+			t.Fatal(err)
+		}
+	case <-done:
+		t.Fatal("dial ended without an offer")
+	}
+	host := checkOfferCandidates(t, offer.MediaDescriptions[0])
+	if host == nil {
+		t.Fatal("offer has no UDP IPv4 host candidate")
+	}
+	if err := server.Signal(ctx, &Signal{
+		Type:         SignalTypeAnswer,
+		NetworkID:    client.NetworkID(),
+		ConnectionID: dialer.ConnectionID,
+		Data:         string(data),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline, _ := ctx.Deadline()
+	if err := probe.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1500]byte
+	n, from, err := probe.ReadFromUDP(buf[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from.IP.String() != host.Address() || from.Port != host.Port() {
+		t.Fatalf("check from %s, want offered host %s:%d", from, host.Address(), host.Port())
+	}
+	var request stun.Message
+	if err := stun.Decode(buf[:n], &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Type != stun.BindingRequest {
+		t.Fatalf("STUN type = %v, want Binding Request", request.Type)
+	}
+	var priority ice.PriorityAttr
+	if err := priority.GetFrom(&request); err != nil {
+		t.Fatal(err)
+	}
+	if want := 0x6e000000 | host.Priority()&0xffffff; uint32(priority) != want {
+		t.Errorf("Binding Request PRIORITY = %#08x, want %#08x for SDP priority %#08x", priority, want, host.Priority())
+	}
+}

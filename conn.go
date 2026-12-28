@@ -3,6 +3,7 @@ package nethernet
 import (
 	"context"
 	"crypto/ecdsa"
+	cryptorand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -791,6 +792,14 @@ func NewSettingEngine() webrtc.SettingEngine {
 	return settings
 }
 
+// vanillaICECredentials returns a random user fragment and password of the lengths and alphabet libwebrtc uses:
+// 4 and 24 characters, which base64 makes of 3 and 18 bytes.
+func vanillaICECredentials() (ufrag, pwd string) {
+	var b [21]byte
+	_, _ = cryptorand.Read(b[:]) // never fails
+	return base64.StdEncoding.EncodeToString(b[:3]), base64.StdEncoding.EncodeToString(b[3:])
+}
+
 // hostNet is the system network as hostInterfaces lists it. It reads the interfaces on every call, so one
 // value serves every connection of a [webrtc.API] and follows a change of network.
 type hostNet struct{ stdnet.Net }
@@ -1164,7 +1173,7 @@ func (desc Description) Encode() ([]byte, error) {
 		Version: 0x0,
 		Origin: sdp.Origin{
 			Username:       "-",
-			SessionID:      rand.Uint64(),
+			SessionID:      uint64(rand.Int64()), // libwebrtc clears the top bit, as the ID must fit an int64
 			SessionVersion: 0x2,
 			NetworkType:    "IN",
 			AddressType:    "IP4",

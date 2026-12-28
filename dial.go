@@ -145,7 +145,9 @@ func (d Dialer) DialContext(ctx context.Context, networkID string, signaling Sig
 		d.ConnectionID = rand.Uint64()
 	}
 	if d.API == nil {
-		d.API = webrtc.NewAPI(webrtc.WithSettingEngine(NewSettingEngine()))
+		settings := NewSettingEngine()
+		settings.SetICECredentials(vanillaICECredentials())
+		d.API = webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	}
 	if d.Log == nil {
 		d.Log = slog.Default()

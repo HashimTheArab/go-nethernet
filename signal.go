@@ -237,6 +237,7 @@ func (s *Signal) String() string {
 // It returns a string in the format used by the C++ implementation of WebRTC. Local ICE candidates
 // gathered by [webrtc.ICEGatherer] should be formatted with formatICECandidate when signaling to a remote
 // network, otherwise it will be ignored.
+// The id counts candidates from 0; libwebrtc numbers networks from 1 and omits an unknown one's.
 // The prefixed parameter determines whether the resulting string is prefixed by 'candidate:'.
 // It is typically false when the candidate is included as an SDP attribute, since the attribute
 // key already provides that prefix.
@@ -281,7 +282,7 @@ func formatICECandidate(id int, candidate webrtc.ICECandidate, iceParams webrtc.
 	b.WriteByte(' ')
 	b.WriteString("network-id")
 	b.WriteByte(' ')
-	b.WriteString(strconv.Itoa(id))
+	b.WriteString(strconv.Itoa(id + 1))
 	b.WriteByte(' ')
 	b.WriteString("network-cost")
 	b.WriteByte(' ')
