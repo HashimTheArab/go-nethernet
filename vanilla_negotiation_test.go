@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v5"
 )
 
@@ -332,3 +335,75 @@ func (s *recordingSignaling) Context() context.Context                        { 
 func (*recordingSignaling) Credentials(context.Context) (*Credentials, error) { return nil, nil }
 func (s *recordingSignaling) NetworkID() string                               { return s.id }
 func (*recordingSignaling) PongData([]byte)                                   {}
+
+// TestOfferValuesMatchVanilla checks the values of a default Dialer's offer against those of 1.26.71 on Windows,
+// whose first IPv4 host candidate has priority 2122260223.
+func TestOfferValuesMatchVanilla(t *testing.T) {
+	credentials := map[string]bool{}
+	for range 8 { // a random session ID exceeds an int64 half of the time
+		signaling := &recordingSignaling{id: "1", ctx: context.Background(), signals: make(chan *Signal, 64)}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = Dialer{DisableTrickleICE: true}.DialContext(ctx, "2", signaling)
+		}()
+		var offer *Signal
+		select {
+		case offer = <-signaling.signals:
+		case <-time.After(10 * time.Second):
+		}
+		cancel()
+		<-done
+		if offer == nil {
+			t.Fatal("no offer was signaled")
+		}
+
+		var d sdp.SessionDescription
+		if err := d.UnmarshalString(offer.Data); err != nil {
+			t.Fatal(err)
+		}
+		if d.Origin.SessionID > math.MaxInt64 {
+			t.Errorf("session ID %d exceeds an int64", d.Origin.SessionID)
+		}
+		media := d.MediaDescriptions[0]
+		ufrag, _ := media.Attribute("ice-ufrag")
+		pwd, _ := media.Attribute("ice-pwd")
+		if !regexp.MustCompile(`^[A-Za-z0-9+/]{4} [A-Za-z0-9+/]{24}$`).MatchString(ufrag + " " + pwd) {
+			t.Errorf("credentials %q %q are not 4 and 24 ICE characters", ufrag, pwd)
+		}
+		if credentials[pwd] {
+			t.Error("two dials share a password")
+		}
+		credentials[pwd] = true
+		candidates := 0
+		for _, attribute := range media.Attributes {
+			if attribute.Key != sdp.AttrKeyCandidate {
+				continue
+			}
+			candidates++
+			if strings.Contains(attribute.Value+" ", " network-id 0 ") {
+				t.Errorf("candidate %q has network ID 0", attribute.Value)
+			}
+			priority, err := strconv.ParseUint(strings.Fields(attribute.Value)[3], 10, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if adapter := priority >> 16 & 0xff; adapter > 127 {
+				t.Errorf("candidate %q ranks its adapter %d, above libwebrtc's 127", attribute.Value, adapter)
+			}
+		}
+		if candidates == 0 {
+			t.Skip("this machine has no host candidate to offer")
+		}
+	}
+	// pion's priority for a first IPv4 host candidate becomes the game's.
+	first := webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeHost, Protocol: webrtc.ICEProtocolUDP, Priority: 126<<24 | 0xff1e<<8 | 255}
+	if got := vanillaPriority(first); got != 2122260223 {
+		t.Errorf("first host priority = %d, want 2122260223", got)
+	}
+	relay := webrtc.ICECandidate{Typ: webrtc.ICECandidateTypeRelay, Protocol: webrtc.ICEProtocolUDP, Priority: 1<<23 | 5}
+	if got := vanillaPriority(relay); got != relay.Priority {
+		t.Errorf("relay priority = %d, want it unchanged", got)
+	}
+}
