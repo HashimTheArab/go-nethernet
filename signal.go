@@ -233,17 +233,6 @@ func (s *Signal) String() string {
 	return b.String()
 }
 
-// vanillaPriority returns the priority libwebrtc signals for a local candidate. The high byte of a UDP host or
-// reflexive candidate's local preference ranks its adapter down from 127 there, and from 255 in pion. Taking 128
-// from each keeps their order.
-func vanillaPriority(candidate webrtc.ICECandidate) uint32 {
-	direct := candidate.Typ == webrtc.ICECandidateTypeHost || candidate.Typ == webrtc.ICECandidateTypeSrflx
-	if direct && candidate.Protocol == webrtc.ICEProtocolUDP {
-		return candidate.Priority &^ (1 << 23)
-	}
-	return candidate.Priority
-}
-
 // formatICECandidate formats the [webrtc.ICECandidate] using the local [webrtc.ICEParameters].
 // It returns a string in the format used by the C++ implementation of WebRTC. Local ICE candidates
 // gathered by [webrtc.ICEGatherer] should be formatted with formatICECandidate when signaling to a remote
@@ -263,7 +252,7 @@ func formatICECandidate(id int, candidate webrtc.ICECandidate, iceParams webrtc.
 	b.WriteByte(' ')
 	b.WriteString(candidate.Protocol.String())
 	b.WriteByte(' ')
-	b.WriteString(strconv.FormatUint(uint64(vanillaPriority(candidate)), 10))
+	b.WriteString(strconv.FormatUint(uint64(candidate.Priority), 10))
 	b.WriteByte(' ')
 	b.WriteString(candidate.Address)
 	b.WriteByte(' ')
