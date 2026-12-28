@@ -17,8 +17,9 @@ func fitSignal(log *slog.Logger, desc *Description, remote []webrtc.ICECandidate
 	if limit > 0 && len(desc.Candidates) > 1 {
 		desc.Candidates = rankCandidates(desc.Candidates, remote)
 	}
+	firstNetworkID := firstCandidateNetworkID(signal.Type)
 	for {
-		data, err := desc.Encode()
+		data, err := desc.encode(firstNetworkID)
 		if err != nil {
 			return err
 		}

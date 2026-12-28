@@ -40,4 +40,4 @@ replace github.com/pion/turn/v6 => github.com/lunar-bedrock/turn/v6 v6.0.0-20261
 
 replace github.com/pion/webrtc/v5 => github.com/lunar-bedrock/webrtc/v5 v5.0.0-20261227005140-93466294744b
 
-replace github.com/pion/ice/v5 => github.com/lunar-bedrock/ice/v5 v5.0.0-20261228084008-fac14e548b1c
+replace github.com/pion/ice/v5 => github.com/lunar-bedrock/ice/v5 v5.0.0-20261227025425-36d6594d8c19

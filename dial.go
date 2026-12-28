@@ -250,7 +250,7 @@ func (d Dialer) DialContext(ctx context.Context, networkID string, signaling Sig
 	}
 
 	if !disableTrickleICE {
-		if err := c.trickleCandidates(signaling); err != nil {
+		if err := c.trickleCandidates(signaling, offer.Type); err != nil {
 			return nil, fmt.Errorf("start gathering local candidates: %w", err)
 		}
 	}

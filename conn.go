@@ -1050,7 +1050,8 @@ var ErrNoCandidates = errors.New("nethernet: no local candidates were gathered")
 // candidates are sent as separate [SignalTypeCandidate] messages instead of
 // being embedded in the SDP. Relay-only gathering that ends without a candidate
 // closes the Conn with [ErrNoCandidates].
-func (conn *Conn) trickleCandidates(signaling Signaling) error {
+func (conn *Conn) trickleCandidates(signaling Signaling, descriptionType string) error {
+	firstNetworkID := firstCandidateNetworkID(descriptionType)
 	var candidateIndex atomic.Uint32 // incremented when allocating 'network-id' for each candidate
 	conn.gatherer.OnLocalCandidate(func(candidate *webrtc.ICECandidate) {
 		// ICEGatherer already tracks its internal state, so we don't need to check if the connection is closed.
@@ -1070,7 +1071,8 @@ func (conn *Conn) trickleCandidates(signaling Signaling) error {
 		}
 		// Signal the local candidate in a goroutine so candidate gathering is never blocked by signaling.
 		// It uses [Conn.Context] as the parent context so signaling stops once the connection is closed.
-		go conn.trickleCandidate(signaling, formatICECandidate(int(candidateIndex.Add(1)-1), signaled, conn.description.ICE, true))
+		networkID := firstNetworkID + int(candidateIndex.Add(1)-1)
+		go conn.trickleCandidate(signaling, formatICECandidate(networkID, signaled, conn.description.ICE, true))
 	})
 	return conn.gatherer.Gather()
 }
@@ -1165,10 +1167,13 @@ func typePreference(candidate webrtc.ICECandidate) uint16 {
 	}
 }
 
-// Encode transforms the Description into a [sdp.SessionDescription] and encodes them using the [sdp.SessionDescription.Marshal]
-// method. It is called by a negotiator (Listener or Dialer) to signal an offer or answer to the remote connection with the local
-// parameters of each transport within a Conn.
+// Encode returns the SDP for the description using offer candidate numbering.
 func (desc Description) Encode() ([]byte, error) {
+	return desc.encode(firstCandidateNetworkID(SignalTypeOffer))
+}
+
+// encode marshals SDP with the candidate numbering for the local signaling role.
+func (desc Description) encode(firstNetworkID int) ([]byte, error) {
 	d := &sdp.SessionDescription{
 		Version: 0x0,
 		Origin: sdp.Origin{
@@ -1233,7 +1238,7 @@ func (desc Description) Encode() ([]byte, error) {
 	for i, candidate := range desc.Candidates {
 		media.Attributes = append(media.Attributes, sdp.Attribute{
 			Key:   sdp.AttrKeyCandidate,
-			Value: formatICECandidate(i, candidate, desc.ICE, false),
+			Value: formatICECandidate(firstNetworkID+i, candidate, desc.ICE, false),
 		})
 	}
 

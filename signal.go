@@ -233,11 +233,20 @@ func (s *Signal) String() string {
 	return b.String()
 }
 
+// firstCandidateNetworkID keeps the listener's zero-based numbering for answers.
+// Offer candidates use the one-based numbering of libwebrtc.
+func firstCandidateNetworkID(signalType string) int {
+	if signalType == SignalTypeAnswer {
+		return 0
+	}
+	return 1
+}
+
 // formatICECandidate formats the [webrtc.ICECandidate] using the local [webrtc.ICEParameters].
 // It returns a string in the format used by the C++ implementation of WebRTC. Local ICE candidates
 // gathered by [webrtc.ICEGatherer] should be formatted with formatICECandidate when signaling to a remote
 // network, otherwise it will be ignored.
-// The id counts candidates from 0; libwebrtc numbers networks from 1 and omits an unknown one's.
+// The id is the candidate's network ID on the wire.
 // The prefixed parameter determines whether the resulting string is prefixed by 'candidate:'.
 // It is typically false when the candidate is included as an SDP attribute, since the attribute
 // key already provides that prefix.
@@ -282,7 +291,7 @@ func formatICECandidate(id int, candidate webrtc.ICECandidate, iceParams webrtc.
 	b.WriteByte(' ')
 	b.WriteString("network-id")
 	b.WriteByte(' ')
-	b.WriteString(strconv.Itoa(id + 1))
+	b.WriteString(strconv.Itoa(id))
 	b.WriteByte(' ')
 	b.WriteString("network-cost")
 	b.WriteByte(' ')

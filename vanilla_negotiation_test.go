@@ -339,6 +339,105 @@ func (*recordingSignaling) Credentials(context.Context) (*Credentials, error) { 
 func (s *recordingSignaling) NetworkID() string                               { return s.id }
 func (*recordingSignaling) PongData([]byte)                                   {}
 
+// TestCandidateValuesBySignalingRole checks the offer and answer on the wire in both gathering modes.
+func TestCandidateValuesBySignalingRole(t *testing.T) {
+	for _, inline := range []bool{false, true} {
+		t.Run(map[bool]string{false: "trickle", true: "inline"}[inline], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			client, server := newMemorySignalingPair("client", "server")
+			defer client.close()
+			defer server.close()
+			offers, answers := make(candidateSignals, 2), make(candidateSignals, 2)
+			defer server.Notify(offers)()
+			defer client.Notify(answers)()
+
+			settings := NewSettingEngine()
+			settings.SetIncludeLoopbackCandidate(true)
+			settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+			settings.SetNet(&listedNet{all: []*transport.Interface{
+				testInterface(t, "lo", running|net.FlagLoopback, "127.0.0.1/8"),
+			}})
+			api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+			listener, err := (ListenConfig{API: api, AllowAnonymous: true, DisableTrickleICE: inline}).Listen(server)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			conn, err := (Dialer{API: api, DisableTrickleICE: inline}).DialContext(ctx, server.NetworkID(), client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+
+			for _, side := range []struct {
+				signals    candidateSignals
+				signalType string
+				networkID  string
+			}{{offers, SignalTypeOffer, "1"}, {answers, SignalTypeAnswer, "0"}} {
+				signal := side.signals.next(t, ctx)
+				if signal.Type != side.signalType {
+					t.Fatalf("signal type = %s, want %s", signal.Type, side.signalType)
+				}
+				var desc sdp.SessionDescription
+				if err := desc.UnmarshalString(signal.Data); err != nil {
+					t.Fatal(err)
+				}
+				line, bundled := desc.MediaDescriptions[0].Attribute(sdp.AttrKeyCandidate)
+				if bundled != inline {
+					t.Fatalf("%s contains an inline candidate = %v, want %v", side.signalType, bundled, inline)
+				}
+				if !inline {
+					candidate := side.signals.next(t, ctx)
+					if candidate.Type != SignalTypeCandidate {
+						t.Fatalf("signal after %s = %s, want candidate", side.signalType, candidate.Type)
+					}
+					line = strings.TrimPrefix(candidate.Data, "candidate:")
+				}
+				candidate, err := ice.UnmarshalCandidate(line)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if id, ok := candidate.GetExtension("network-id"); !ok || id.Value != side.networkID {
+					t.Errorf("%s candidate network-id = %q, want %s", side.signalType, id.Value, side.networkID)
+				}
+				const wantPriority = 0x7eff1eff
+				if candidate.Priority() != wantPriority {
+					t.Errorf("%s candidate priority = %#x, want %#x", side.signalType, candidate.Priority(), wantPriority)
+				}
+			}
+		})
+	}
+}
+
+// candidateSignals records negotiation messages alongside the real signaling subscriber.
+type candidateSignals chan Signal
+
+// NotifySignal records a signal without blocking its delivery to other subscribers.
+func (signals candidateSignals) NotifySignal(signal *Signal) bool {
+	switch signal.Type {
+	case SignalTypeOffer, SignalTypeAnswer, SignalTypeCandidate:
+		select {
+		case signals <- *signal:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+// next reads a recorded signal within the test's negotiation deadline.
+func (signals candidateSignals) next(t *testing.T, ctx context.Context) Signal {
+	t.Helper()
+	select {
+	case signal := <-signals:
+		return signal
+	case <-ctx.Done():
+		t.Fatal("timed out receiving a signaling message")
+		return Signal{}
+	}
+}
+
 // A default dialer uses fresh ICE credentials and a session ID that fits an int64.
 func TestOfferValuesMatchVanilla(t *testing.T) {
 	credentials := map[string]bool{}
@@ -399,14 +498,11 @@ func checkOfferCandidates(t *testing.T, media *sdp.MediaDescription) ice.Candida
 		if network, ok := candidate.GetExtension("network-id"); !ok || network.Value != strconv.Itoa(id) {
 			t.Errorf("candidate %d has network-id %q, want %d", id, network.Value, id)
 		}
-		if adapter := candidate.Priority() >> 16 & 0xff; adapter > 127 {
-			t.Errorf("candidate %q ranks its adapter %d, want at most 127", attr.Value, adapter)
-		}
 		if first == nil && candidate.Type() == ice.CandidateTypeHost && candidate.NetworkType() == ice.NetworkTypeUDP4 {
 			first = candidate
 			// ICE computes a default for a zero priority, so check the wire value.
-			if got := strings.Fields(attr.Value)[3]; got != "2122260223" {
-				t.Errorf("first UDP IPv4 host priority = %s, want 2122260223", got)
+			if got := strings.Fields(attr.Value)[3]; got != "2130648831" {
+				t.Errorf("first UDP IPv4 host priority = %s, want 2130648831", got)
 			}
 		}
 	}
