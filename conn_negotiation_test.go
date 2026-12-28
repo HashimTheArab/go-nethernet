@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v5"
 )
 
 func TestDialListenerTrickleICE(t *testing.T) {
@@ -19,6 +21,47 @@ func TestDialListenerTrickleICE(t *testing.T) {
 
 func TestDialListenerNonTrickleICE(t *testing.T) {
 	testDialListener(t, true)
+}
+
+type failedCandidateSignaling struct {
+	Signaling
+	err error
+}
+
+func (s failedCandidateSignaling) Signal(ctx context.Context, signal *Signal) error {
+	if signal.Type == SignalTypeCandidate {
+		return s.err
+	}
+	return s.Signaling.Signal(ctx, signal)
+}
+
+func TestCandidateSignalFailureBeforeICEConnect(t *testing.T) {
+	client, server := newMemorySignalingPair("client", "server")
+	t.Cleanup(client.close)
+	t.Cleanup(server.close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	failure := errors.New("candidate delivery failed")
+	settings := NewSettingEngine()
+	settings.SetIncludeLoopbackCandidate(true)
+	dialer := Dialer{API: webrtc.NewAPI(webrtc.WithSettingEngine(settings))}
+	_, err := dialer.DialContext(ctx, server.NetworkID(), failedCandidateSignaling{client, failure})
+	if !errors.Is(err, failure) {
+		t.Fatalf("DialContext() error = %v, want the candidate delivery failure", err)
+	}
+}
+
+func TestLateCandidateSignalFailureKeepsConnectedPair(t *testing.T) {
+	client, server := newMemorySignalingPair("client", "server")
+	t.Cleanup(client.close)
+	t.Cleanup(server.close)
+	_, dialed, accepted := dialAcceptedListener(t, client, server)
+
+	// Complete a failed send after both peers have opened their data channels.
+	accepted.trickleCandidate(failedCandidateSignaling{server, context.Canceled}, "late")
+	dialed.trickleCandidate(failedCandidateSignaling{client, context.DeadlineExceeded}, "late")
+	checkConnPayload(t, dialed, accepted, []byte("request"))
+	checkConnPayload(t, accepted, dialed, []byte("reply"))
 }
 
 func TestDialedConnSurvivesSignalingCloseAfterNegotiation(t *testing.T) {

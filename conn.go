@@ -87,7 +87,8 @@ type Conn struct {
 	lastSend atomic.Pointer[time.Time]
 
 	// iceConnected records whether the ICE transport ever reached a connected state, so a later
-	// failure is told apart from one that never connected.
+	// failure is told apart from one that never connected. StartContext and
+	// the ICE state callback can report success in either order.
 	iceConnected atomic.Bool
 
 	readMu  sync.Mutex
@@ -1091,6 +1092,12 @@ func (conn *Conn) trickleCandidate(signaling Signaling, data string) {
 		Data:         data,
 		NetworkID:    conn.networkID,
 	}); err != nil {
+		// A send may finish after ICE has found a working path and the peer
+		// has closed signaling. Further candidates are optional at that point.
+		if conn.iceConnected.Load() {
+			conn.log.Debug("late ICE candidate could not be signaled", slog.Any("error", err))
+			return
+		}
 		_ = conn.close(fmt.Errorf("signal candidate: %w", err))
 	}
 }
