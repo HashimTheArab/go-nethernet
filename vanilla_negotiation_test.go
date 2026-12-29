@@ -399,6 +399,9 @@ func checkOfferCandidates(t *testing.T, media *sdp.MediaDescription) ice.Candida
 		if network, ok := candidate.GetExtension("network-id"); !ok || network.Value != strconv.Itoa(id) {
 			t.Errorf("candidate %d has network-id %q, want %d", id, network.Value, id)
 		}
+		if cost, ok := candidate.GetExtension("network-cost"); ok && cost.Value == "0" {
+			t.Errorf("candidate %d explicitly signals a zero network cost", id)
+		}
 		if adapter := candidate.Priority() >> 16 & 0xff; adapter > 127 {
 			t.Errorf("candidate %q ranks its adapter %d, want at most 127", attr.Value, adapter)
 		}

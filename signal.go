@@ -283,10 +283,7 @@ func formatICECandidate(id int, candidate webrtc.ICECandidate, iceParams webrtc.
 	b.WriteString("network-id")
 	b.WriteByte(' ')
 	b.WriteString(strconv.Itoa(id + 1))
-	b.WriteByte(' ')
-	b.WriteString("network-cost")
-	b.WriteByte(' ')
-	b.WriteByte('0')
+	// No network cost is known here. libwebrtc omits the extension for zero.
 	return b.String()
 }
 
