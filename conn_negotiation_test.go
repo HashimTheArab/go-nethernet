@@ -471,9 +471,8 @@ func TestRemoteErrorsAfterNegotiation(t *testing.T) {
 			}
 			select {
 			case <-conn.Context().Done():
-				want := "nethernet: remote peer notified connection failure (code: -12)"
-				if got := context.Cause(conn.Context()).Error(); got != want {
-					t.Fatalf("connection cause = %q, want %q", got, want)
+				if got, want := context.Cause(conn.Context()), (RemoteError{Code: -12}); got != want {
+					t.Fatalf("connection cause = %v, want %v", got, want)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("parsed error signal did not close the connection")

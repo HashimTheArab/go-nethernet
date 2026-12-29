@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -138,6 +139,37 @@ func (s malformedBeforeAnswerSignaling) Signal(ctx context.Context, signal *Sign
 		}
 	}
 	return s.Signaling.Signal(ctx, signal)
+}
+
+func TestDialReturnsRemoteErrorCode(t *testing.T) {
+	client, server := newMemorySignalingPair("client", "server")
+	t.Cleanup(client.close)
+	t.Cleanup(server.close)
+
+	_, err := (Dialer{}).DialContext(t.Context(), "server", offerRejectingSignaling{client, server})
+	var remote RemoteError
+	if !errors.As(err, &remote) || remote.Code != ErrorCodeConnectRequest {
+		t.Fatalf("DialContext() error = %v, want RemoteError with code %d", err, ErrorCodeConnectRequest)
+	}
+	if want := "nethernet: remote peer notified connection failure (code: 6)"; remote.Error() != want {
+		t.Fatalf("RemoteError.Error() = %q, want %q", remote.Error(), want)
+	}
+}
+
+// offerRejectingSignaling answers every offer with an error from remote.
+type offerRejectingSignaling struct {
+	Signaling
+	remote Signaling
+}
+
+func (s offerRejectingSignaling) Signal(ctx context.Context, signal *Signal) error {
+	if signal.Type != SignalTypeOffer {
+		return nil
+	}
+	return s.remote.Signal(ctx, &Signal{
+		Type: SignalTypeError, ConnectionID: signal.ConnectionID, NetworkID: s.NetworkID(),
+		Data: strconv.Itoa(ErrorCodeConnectRequest),
+	})
 }
 
 // awaitingSignaling answers Credentials with no servers and AwaitCredentials with servers or err.
