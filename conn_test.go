@@ -499,11 +499,27 @@ func TestLatencyExcludesDelayedAcknowledgement(t *testing.T) {
 		<-ticker.C
 	}
 
-	// Host candidates on one machine answer ICE connectivity checks far within this bound.
+	// A loopback response can arrive within the same clock tick. Require a
+	// measured pair and compare the same ICE sample across the Latency call.
 	const limit = interval / 5
-	if latency := clientConn.Latency(); latency <= 0 || latency >= limit {
-		t.Fatalf("Latency() = %v, want within (0, %v); SCTP SRTT is %.1fms", latency, limit, clientConn.sctp.Stats().SmoothedRoundTripTime*1000)
+	for range 3 {
+		before, ok := clientConn.ice.GetSelectedCandidatePairStats()
+		if !ok || before.ResponsesReceived == 0 {
+			t.Fatal("no ICE response on the selected pair")
+		}
+		latency := clientConn.Latency()
+		after, ok := clientConn.ice.GetSelectedCandidatePairStats()
+		if !ok || before.LocalCandidateID != after.LocalCandidateID || before.RemoteCandidateID != after.RemoteCandidateID ||
+			before.ResponsesReceived != after.ResponsesReceived {
+			continue
+		}
+		want := time.Duration(before.CurrentRoundTripTime*float64(time.Second)) / 2
+		if latency != want || latency >= limit {
+			t.Fatalf("Latency() = %v, want half the ICE RTT (%v) and below %v; SCTP SRTT is %.1fms", latency, want, limit, clientConn.sctp.Stats().SmoothedRoundTripTime*1000)
+		}
+		return
 	}
+	t.Fatal("ICE response count changed during every latency sample")
 }
 
 // Relay-only gathering signals relay candidates without the local address they were allocated from, and no

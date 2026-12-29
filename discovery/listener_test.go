@@ -452,14 +452,20 @@ func TestMulticast6RequestReachesJoinedSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	if err := ipv6.NewPacketConn(client.conn).SetMulticastLoopback(true); err != nil {
-		t.Fatal(err)
+	// Winsock applies multicast loopback to the receiving socket, Unix to the sender.
+	for _, socket := range []net.PacketConn{client.conn, l.conn} {
+		if err := ipv6.NewPacketConn(socket).SetMulticastLoopback(true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, group := range groups {
 		_ = client.write(&RequestPacket{}, group)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for len(client.Responses()) == 0 {
+	for {
+		if _, ok := client.Responses()[l.conf.NetworkID]; ok {
+			return
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("no response to a request sent to the group")
 		}

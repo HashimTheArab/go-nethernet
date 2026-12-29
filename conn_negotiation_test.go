@@ -581,9 +581,10 @@ func TestAbortEndsCloseWaitingForAcknowledgement(t *testing.T) {
 	_, serverConn := dialPair(t)
 	conn := serverConn.(*Conn)
 
-	// The dialed side never reads, so Pion stops acknowledging once its receive buffer is full.
+	// Delivery blocks on the first unread message. Fill the peer's SCTP receive
+	// window after that message and leave at least one more write outstanding.
 	payload := make([]byte, 1<<20)
-	for i := range 4 {
+	for i := range vanillaSCTPReceiveWindow/len(payload) + 2 {
 		if _, err := conn.Write(payload); err != nil {
 			t.Fatalf("Write() #%d error = %v", i, err)
 		}
