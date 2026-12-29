@@ -341,8 +341,17 @@ func (*recordingSignaling) PongData([]byte)                                   {}
 
 // TestCandidateValuesBySignalingRole checks the offer and answer on the wire in both gathering modes.
 func TestCandidateValuesBySignalingRole(t *testing.T) {
-	for _, inline := range []bool{false, true} {
-		t.Run(map[bool]string{false: "trickle", true: "inline"}[inline], func(t *testing.T) {
+	for _, mode := range []struct {
+		name   string
+		inline bool
+		reuse  bool
+	}{
+		{name: "trickle"},
+		{name: "inline", inline: true},
+		{name: "trickle-reused-signals", reuse: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			inline := mode.inline
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			client, server := newMemorySignalingPair("client", "server")
@@ -359,12 +368,17 @@ func TestCandidateValuesBySignalingRole(t *testing.T) {
 				testInterface(t, "lo", running|net.FlagLoopback, "127.0.0.1/8"),
 			}})
 			api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
-			listener, err := (ListenConfig{API: api, AllowAnonymous: true, DisableTrickleICE: inline}).Listen(server)
+			var dialSignaling, listenSignaling Signaling = client, server
+			if mode.reuse {
+				dialSignaling = reuseNegotiationSignal{client}
+				listenSignaling = reuseNegotiationSignal{server}
+			}
+			listener, err := (ListenConfig{API: api, AllowAnonymous: true, DisableTrickleICE: inline}).Listen(listenSignaling)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer listener.Close()
-			conn, err := (Dialer{API: api, DisableTrickleICE: inline}).DialContext(ctx, server.NetworkID(), client)
+			conn, err := (Dialer{API: api, DisableTrickleICE: inline}).DialContext(ctx, server.NetworkID(), dialSignaling)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -408,6 +422,22 @@ func TestCandidateValuesBySignalingRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// reuseNegotiationSignal overwrites the signal after the peer receives its copy.
+type reuseNegotiationSignal struct{ *memorySignaling }
+
+func (s reuseNegotiationSignal) Signal(ctx context.Context, signal *Signal) error {
+	if err := s.memorySignaling.Signal(ctx, signal); err != nil {
+		return err
+	}
+	switch signal.Type {
+	case SignalTypeOffer:
+		signal.Type = SignalTypeAnswer
+	case SignalTypeAnswer:
+		signal.Type = SignalTypeOffer
+	}
+	return nil
 }
 
 // candidateSignals records negotiation messages alongside the real signaling subscriber.
