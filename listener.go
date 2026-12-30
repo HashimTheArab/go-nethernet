@@ -756,6 +756,7 @@ func (n *listenerNegotiator) startTransports(ctx context.Context, conn *Conn, d 
 	if err := conn.ice.StartContext(ctx, nil, d.ICE, &iceRole); err != nil {
 		return fmt.Errorf("start ICE: %w", err)
 	}
+	conn.iceConnected.Store(true)
 	if s := n.conf.Stats; s != nil {
 		s.ICEConnected.Add(1)
 	}

@@ -365,6 +365,7 @@ func (d Dialer) startTransports(ctx context.Context, conn *Conn, desc *Descripti
 	if err := conn.ice.StartContext(ctx, nil, desc.ICE, &iceRole); err != nil {
 		return fmt.Errorf("start ICE: %w", err)
 	}
+	conn.iceConnected.Store(true)
 
 	conn.log.Debug("starting DTLS transport", slog.String("remoteRole", desc.DTLS.Role.String()))
 	if err := conn.dtls.StartContext(ctx, desc.DTLS); err != nil {
